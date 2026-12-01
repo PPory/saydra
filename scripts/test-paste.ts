@@ -1,6 +1,7 @@
-// When a paste counts as failed (then the 复制最后的转录 card offers the text).
+// When a paste counts as failed (then the 复制最后的转录 card offers the text),
+// and how clipboard snapshots are restored without accidentally wiping the user's clipboard.
 // Usage: npm run test:paste
-import { pasteLanded } from '../src/main/paste-check'
+import { pasteLanded, planClipboardRestore } from '../src/main/paste-check'
 import type { FocusInfo } from '../src/main/platform/helper'
 
 const said = '明天下午四点开会，记得带上周的数据。'
@@ -21,11 +22,30 @@ const cases: [string, FocusInfo | null, FocusInfo | null, boolean | null][] = [
 ]
 
 let failed = 0
+let total = 0
+const check = (name: string, ok: boolean, detail = '') => {
+  total++
+  if (!ok) failed++
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : ` (${detail})`}`)
+}
 for (const [name, before, after, expected] of cases) {
   const got = pasteLanded(before, after, said)
-  const ok = got === expected
-  if (!ok) failed++
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : ` (expected ${expected}, got ${got})`}`)
+  check(name, got === expected, `expected ${expected}, got ${got}`)
 }
-console.log(`${cases.length - failed}/${cases.length} passed`)
+
+// Clipboard restore planning
+const skip = planClipboardRestore(null)
+check('failed snapshot never clears clipboard', skip.kind === 'skip', JSON.stringify(skip))
+const empty = planClipboardRestore([])
+check('genuinely empty clipboard clears temp text', empty.kind === 'clear', JSON.stringify(empty))
+const normal = planClipboardRestore([{ 'text/plain': 'hi', 'electron application/osclipboard;format="DataObject"': 'ole' }])
+check(
+  'stale OLE formats stripped while keeping real content',
+  normal.kind === 'write' && normal.entries.length === 1 && Object.keys(normal.entries[0]).join() === 'text/plain',
+  JSON.stringify(normal)
+)
+const staleOnly = planClipboardRestore([{ 'electron application/osclipboard;format="Ole Private Data"': 'ole' }])
+check('stale-only snapshot skips instead of clearing', staleOnly.kind === 'skip', JSON.stringify(staleOnly))
+
+console.log(`${total - failed}/${total} passed`)
 process.exit(failed ? 1 : 0)

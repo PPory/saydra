@@ -1223,6 +1223,13 @@ input[type='checkbox'] {
   line-height: 24px;
   font-weight: 500;
 }
+.set-section-note {
+  margin-left: auto;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+  color: var(--text-3);
+}
 .set-row {
   display: flex;
   align-items: center;
@@ -1390,16 +1397,47 @@ input[type='checkbox'] {
   width: 252px;
 }
 .key-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-height: 18px;
   font-size: 12px;
   line-height: 18px;
   color: var(--text-3);
 }
+.key-state {
+  color: var(--text-4);
+}
+.key-state.on {
+  color: var(--text-2);
+}
+.key-sep {
+  color: var(--text-4);
+}
+.key-clear {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+.key-clear:hover {
+  color: var(--text-1);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.key-clear:disabled {
+  opacity: 0.4;
+  cursor: default;
+  text-decoration: none;
+}
 .key-status.ok {
-  color: var(--success);
+  color: var(--text-2);
 }
 .key-status.err {
-  color: var(--error);
+  color: var(--text-1);
 }
 .badge {
   padding: 1px 8px;
@@ -1408,19 +1446,206 @@ input[type='checkbox'] {
   color: var(--text-3);
 }
 .badge.on {
-  background: var(--success-1);
-  color: var(--success);
+  background: var(--fill-none-selected);
+  color: var(--text-1);
 }
 
 /* ---------- 模型服务: model picker, 试一下, links ---------- */
 .link {
   margin-left: 6px;
-  color: var(--accent);
+  color: var(--text-3);
   cursor: pointer;
-  text-decoration: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--border-thick-hover);
+  transition:
+    color 0.15s,
+    text-decoration-color 0.15s;
+}
+.link.no-gap {
+  margin-left: 0;
 }
 .link:hover {
-  text-decoration: underline;
+  color: var(--text-1);
+  text-decoration-color: var(--text-2);
+}
+.inline-key-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+  color: var(--text-3);
+}
+.inline-subcard {
+  margin: 4px 0 8px;
+  padding: 2px 14px;
+  border: 1px solid var(--border-thick);
+  border-radius: 10px;
+  background: var(--fill-thin);
+}
+.inline-subcard .set-row {
+  padding: 10px 0;
+}
+.inline-subcard .set-row-desc {
+  font-size: 12px;
+  line-height: 18px;
+}
+.inline-subcard .key-row .field {
+  width: 210px;
+}
+.models-page {
+  gap: 28px;
+}
+.provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+}
+.provider-card {
+  border: 1px solid var(--border-thick);
+  border-radius: 12px;
+  background: transparent;
+  transition: border-color 0.15s;
+}
+.provider-card.active {
+  border-color: var(--border-thick-hover);
+}
+.provider-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s;
+}
+.provider-card.open .provider-head {
+  border-radius: 11px 11px 0 0;
+}
+.provider-head:hover {
+  background: var(--fill-thin);
+}
+.provider-radio {
+  position: relative;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1.5px solid var(--border-thick-hover);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background-color 0.15s;
+}
+.provider-radio:hover {
+  border-color: var(--text-2);
+}
+.provider-radio.on {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+.provider-radio.on::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-pivot);
+  transform: translate(-50%, -50%);
+}
+.provider-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.provider-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.provider-name {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--text-1);
+}
+.provider-tag {
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+.provider-tag.primary {
+  background: var(--primary);
+  color: var(--text-pivot);
+}
+.provider-tag.backup {
+  border-color: var(--border-thick-hover);
+  background: transparent;
+  color: var(--text-2);
+}
+.provider-tag.off {
+  background: var(--fill-thin);
+  color: var(--text-4);
+}
+.provider-meta {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.provider-chevron {
+  flex-shrink: 0;
+  color: var(--text-3);
+  transition: transform 0.15s var(--ease);
+}
+.provider-card.open .provider-chevron {
+  transform: rotate(90deg);
+}
+.provider-body {
+  padding: 2px 16px 8px;
+  border-top: 1px solid var(--border-thin);
+}
+.provider-body .set-row {
+  padding: 10px 0;
+}
+.provider-body .set-row + .set-row {
+  border-top: 1px solid var(--border-thin);
+}
+.provider-body .set-row-desc {
+  font-size: 12px;
+  line-height: 18px;
+}
+.provider-body .key-row .field {
+  width: 210px;
+}
+.provider-body .field.select,
+.provider-body .field.wide,
+.provider-body .model-picker {
+  width: 240px;
+}
+.provider-body .try-result {
+  width: 340px;
+}
+.notes-wrap {
+  padding-top: 10px;
+}
+.notes-wrap .refine-notes {
+  width: 100%;
+  min-height: 92px;
 }
 .model-picker {
   position: relative;
@@ -1460,7 +1685,9 @@ input[type='checkbox'] {
   background: var(--fill-none-hover);
 }
 .model-list button.on {
-  color: var(--accent);
+  background: var(--fill-thin);
+  color: var(--text-1);
+  font-weight: 500;
 }
 .try-refine {
   display: flex;
@@ -1502,7 +1729,7 @@ input[type='checkbox'] {
 }
 .try-meta {
   font-size: 12px;
-  color: var(--success);
+  color: var(--text-3);
 }
 
 /* ---------- first-run guide ---------- */

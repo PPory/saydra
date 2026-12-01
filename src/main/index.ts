@@ -40,7 +40,7 @@ import {
 import { localAsrFailed, preloadLocalAsr, transcribeLocal } from './asr'
 import { createLivePreview, type LivePreview } from './asr/live'
 import { displayText } from '../shared/live-text'
-import { createLiveTidy, type LiveTidy } from './live-tidy'
+import { createLiveTidy, resetLiveTidyCooldown, type LiveTidy } from './live-tidy'
 import { finishTracking, initAutoLearn, learnFrom, noteKey, trackPaste, type Learned } from './auto-learn'
 import { getFocusContext } from './context'
 import { checkKey, LONG_TEXT_CHARS, transcribe } from './groq'
@@ -51,7 +51,7 @@ import { bundledNotes } from './bundled-notes'
 import { perfLine, type PerfValue } from './diagnostics'
 import { runHubShots } from './hub-shots'
 import { ApiError, chatWithFallback, listModels, setFetch } from './llm'
-import { copySelection, pasteText } from './paste'
+import { copySelection, isClipboardBusy, pasteText, waitForClipboard } from './paste'
 import { pasteLanded, PASTE_CHECK_CHARS } from './paste-check'
 import { fixEnglishCase } from './english-case'
 import { isStockPhrase } from './hallucination'
@@ -79,6 +79,7 @@ import {
   getShortcuts,
   getShowIdleBar,
   getLivePreview,
+  getWhisperReference,
   getSiliconflowKey,
   getAutoUpdate,
   getLastRunVersion,
@@ -279,7 +280,7 @@ function alertFor(err: unknown): Omit<BarAlert, 'id'> & { retry: boolean } {
 // Started alongside recognition rather than after it; never holds dictation up for long.
 function whisperReference(job: Job): Promise<string | null> {
   const apiKey = getApiKey()
-  if (!apiKey) return Promise.resolve(null)
+  if (!apiKey || !getWhisperReference()) return Promise.resolve(null)
   const heard = transcribe(apiKey, job.audio, { mimeType: job.mimeType, prompt: buildWhisperPrompt(dictionaryText()) })
     // Only there to settle English words: none in it, or a stock outro, and it is no use.
     .then((r) => (/[A-Za-z]/.test(r.text) && !isStockPhrase(r.rawText) ? r.text : null))
@@ -570,14 +571,17 @@ async function processRecording(job: Job): Promise<string | null> {
         setView({ kind: 'done' })
       } else if (!SELFTEST_WAV) {
         t = performance.now()
-        const landed = await pasteText(
-          out.text,
-          () => checkPaste(beforePaste, out.text),
-          () => ((perf.paste = performance.now() - t), delivered())
-        )
+        const seq = recordingSeq
+        await pasteText(out.text, {
+          landed: () => checkPaste(beforePaste, out.text),
+          pressed: () => ((perf.paste = performance.now() - t), delivered()),
+          onSettled: (landed) => {
+            if (seq !== recordingSeq) return // user already started a new dictation
+            if (landed === false) pasteMissedAlert(out.text)
+            else if (job.mode === 'dictate') void trackPaste(out.text)
+          }
+        })
         setView({ kind: 'done' })
-        if (landed === false) pasteMissedAlert(out.text)
-        else void trackPaste(out.text)
       }
     }
     if (perf.wait === null) delivered()
@@ -1143,6 +1147,9 @@ function wireIpc(): void {
   ipcMain.handle(IPC.saveSettings, async (_e, input) => {
     const retention = getHistoryRetention()
     saveSettings(input)
+    if (input.apiKey !== undefined || input.customApiKey !== undefined || input.customBaseUrl !== undefined || input.customModel !== undefined)
+      resetLiveTidyCooldown()
+    if (input.siliconflowKey !== undefined) sfKeyWarned = false
     nativeTheme.themeSource = getAppearance()
     bar.webContents.send(IPC.showIdleBar, getShowIdleBar())
     if (getAsrEngine() === 'local') void preloadLocalAsr(modelsRoot()).catch(() => {})
@@ -1543,10 +1550,15 @@ async function runTrackTest(): Promise<void> {
   app.exit(ok ? 0 : 1)
 }
 
+let quitCleanupDone = false
 app.on('before-quit', (e) => {
-  if (!mutedByUs) return
-  e.preventDefault() // give the speakers back before leaving
-  void restoreAudio().finally(() => app.quit())
+  if (quitCleanupDone || (!mutedByUs && !isClipboardBusy())) return
+  e.preventDefault() // give speakers and clipboard back before leaving
+  quitCleanupDone = true
+  const tasks: Promise<unknown>[] = []
+  if (mutedByUs) tasks.push(restoreAudio())
+  if (isClipboardBusy()) tasks.push(Promise.race([waitForClipboard(), new Promise((r) => setTimeout(r, 800))]))
+  void Promise.allSettled(tasks).finally(() => app.quit())
 })
 app.on('second-instance', () => openHub())
 app.on('window-all-closed', () => {}) // tray app: stay alive without windows

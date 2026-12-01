@@ -31,6 +31,7 @@ interface Schema {
   muteWhileDictating: boolean
   showIdleBar: boolean // the idle handle stays on screen; off = only while dictating
   livePreview: boolean // show what is heard above the pill while talking (local engine only)
+  whisperReference: boolean // also ask Groq Whisper to check English words (when a Groq key is set)
   autoUpdate: boolean // check GitHub releases on start and every few hours
   lastRunVersion: string // a different version on start means it was just updated
   mutedByApp: boolean // we muted the speakers; undo it after a crash
@@ -63,6 +64,7 @@ const createStore = () => new Store<Schema>({
     muteWhileDictating: true,
     showIdleBar: true,
     livePreview: true,
+    whisperReference: true,
     autoUpdate: true,
     lastRunVersion: '',
     mutedByApp: false
@@ -116,6 +118,7 @@ export function setTranslationActive(code: string): void {
 export const getMuteWhileDictating = (): boolean => store().get('muteWhileDictating')
 export const getShowIdleBar = (): boolean => store().get('showIdleBar')
 export const getLivePreview = (): boolean => store().get('livePreview')
+export const getWhisperReference = (): boolean => store().get('whisperReference')
 export const getAutoUpdate = (): boolean => store().get('autoUpdate')
 export const getLastRunVersion = (): string => store().get('lastRunVersion')
 export const setLastRunVersion = (v: string) => store().set('lastRunVersion', v)
@@ -166,16 +169,30 @@ export function getPublicSettings(): PublicSettings {
     muteWhileDictating: store().get('muteWhileDictating'),
     showIdleBar: store().get('showIdleBar'),
     livePreview: store().get('livePreview'),
+    whisperReference: store().get('whisperReference'),
     autoUpdate: store().get('autoUpdate')
   }
 }
 
 export function saveSettings(input: SettingsInput): void {
   if (input.apiKey?.trim()) store().set('encryptedApiKey', encrypt(input.apiKey.trim()))
+  else if (input.apiKey === '') {
+    store().set('encryptedApiKey', '')
+    // If Groq was active and no key remains, step back to what still works.
+    if (!getApiKey()) {
+      if (store().get('asrEngine') === 'groq') store().set('asrEngine', 'local')
+      if (store().get('refineProvider') === 'groq' && getCustomBaseUrl() && getCustomKey() && getCustomModel())
+        store().set('refineProvider', 'custom')
+    }
+  }
   if (input.customApiKey?.trim()) store().set('encryptedCustomKey', encrypt(input.customApiKey.trim()))
-  // '' clears it: another service was picked, and this key is no use there.
+  // '' clears it: another service was picked or the user removed the key.
   else if (input.customApiKey === '') store().set('encryptedCustomKey', '')
   if (input.siliconflowKey?.trim()) store().set('encryptedSiliconflowKey', encrypt(input.siliconflowKey.trim()))
+  else if (input.siliconflowKey === '') {
+    store().set('encryptedSiliconflowKey', '')
+    if (!getSiliconflowKey() && store().get('asrEngine') === 'siliconflow') store().set('asrEngine', 'local')
+  }
   if (input.customBaseUrl !== undefined) store().set('customBaseUrl', input.customBaseUrl.trim().replace(/\/$/, ''))
   if (input.customModel !== undefined) store().set('customModel', input.customModel.trim())
   if (input.refineModel) store().set('refineModel', input.refineModel)
@@ -192,6 +209,7 @@ export function saveSettings(input: SettingsInput): void {
   if (input.muteWhileDictating !== undefined) store().set('muteWhileDictating', input.muteWhileDictating)
   if (input.showIdleBar !== undefined) store().set('showIdleBar', input.showIdleBar)
   if (input.livePreview !== undefined) store().set('livePreview', input.livePreview)
+  if (input.whisperReference !== undefined) store().set('whisperReference', input.whisperReference)
   if (input.autoUpdate !== undefined) store().set('autoUpdate', input.autoUpdate)
   if (input.translationLanguages) {
     const before = getTranslationLanguages()

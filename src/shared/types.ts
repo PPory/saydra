@@ -105,15 +105,16 @@ export interface PublicSettings {
   muteWhileDictating: boolean
   showIdleBar: boolean
   livePreview: boolean
+  whisperReference: boolean
   autoUpdate: boolean
 }
 
 export interface SettingsInput {
-  apiKey?: string
+  apiKey?: string // '' clears the saved key
   refineModel?: string
   saveRecordings?: boolean
   asrEngine?: AsrEngine
-  siliconflowKey?: string
+  siliconflowKey?: string // '' clears the saved key
   refineProvider?: RefineProvider
   customBaseUrl?: string
   customApiKey?: string // '' clears the saved key
@@ -129,6 +130,7 @@ export interface SettingsInput {
   muteWhileDictating?: boolean
   showIdleBar?: boolean
   livePreview?: boolean
+  whisperReference?: boolean
   autoUpdate?: boolean
 }
 

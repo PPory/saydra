@@ -1,5 +1,6 @@
 // Settings dialog over the hub: 设置, 模型服务, 关于.
-import { useEffect, useState } from 'preact/hooks'
+import type { ComponentChildren } from 'preact'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import type { AppInfo, Appearance, UpdateState } from '../../../shared/hub'
 import { IS_MAC, type Shortcut, type ShortcutBindings } from '../../../shared/keys'
 import type { AsrEngine, PublicSettings, RefineProvider } from '../../../shared/types'
@@ -70,9 +71,11 @@ function GeneralPage({ s, save }: { s: PublicSettings; save: Save }) {
         <Row
           title="流式输出"
           description={
-            s.asrEngine === 'local'
-              ? '说话时在浮条上方实时显示整理过的文字，说完再完整润色后粘贴。'
-              : '说话时在浮条上方实时显示整理过的文字。仅在「模型服务 → 语音识别」选本地识别时可用。'
+            s.asrEngine !== 'local'
+              ? '说话时在浮条上方实时显示整理过的文字。仅在「模型服务 → 语音识别」选本地识别时可用。'
+              : !s.hasApiKey && s.hasCustomKey
+                ? '说话时在浮条上方实时显示整理过的文字，说完再完整润色后粘贴。未配置 Groq 时，每说完一句会调用一次当前 AI 服务。'
+                : '说话时在浮条上方实时显示整理过的文字，说完再完整润色后粘贴。'
           }
         >
           <Switch
@@ -127,9 +130,73 @@ function GeneralPage({ s, save }: { s: PublicSettings; save: Save }) {
 const SILICONFLOW_KEYS_URL = 'https://cloud.siliconflow.cn/account/ak'
 
 const ASR_HINT: Record<AsrEngine, string> = {
-  local: '在电脑上识别，不联网、不上传录音，约占 300MB 内存。',
-  siliconflow: '和本机识别是同一个模型，准确度一样，不占内存；需要联网，录音会上传到硅基流动。从本机识别切过来，重启 Saydra 后才会释放内存。',
-  groq: 'Whisper 英文好，但中文错字明显更多，一般不推荐。需要 Groq key 和代理。'
+  local: '本机识别，不上传录音，约占 300MB 内存。',
+  siliconflow: '云端同款模型，不占内存；切回本机需重启释放。',
+  groq: '英文准、中文错字较多，需要代理。'
+}
+
+const GROQ_MODEL_NAMES: Record<string, string> = {
+  'qwen/qwen3.8-27b': 'Qwen 3.8 27B',
+  'openai/gpt-oss-120b': 'GPT-OSS 120B'
+}
+
+function customServiceTitle(baseUrl: string): string {
+  const known = serviceOf(baseUrl)
+  if (known) return known.name
+  try {
+    if (baseUrl) return new URL(baseUrl).hostname
+  } catch {}
+  return '其他 AI 服务'
+}
+
+// Collapsible radio card for one refine provider: click the radio to make it primary,
+// click the header to inspect/edit it (including the fallback) without switching primary.
+function ProviderCard({
+  title,
+  summary,
+  status,
+  active,
+  open,
+  onActivate,
+  onToggle,
+  children
+}: {
+  title: string
+  summary: string
+  status: 'primary' | 'backup' | 'off'
+  active: boolean
+  open: boolean
+  onActivate: () => void
+  onToggle: () => void
+  children: ComponentChildren
+}) {
+  const tag = status === 'primary' ? '主用' : status === 'backup' ? '备用' : '未配置'
+  return (
+    <div class={`provider-card${active ? ' active' : ''}${open ? ' open' : ''}`}>
+      <div class="provider-head" onClick={onToggle}>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={active}
+          aria-label={`设 ${title} 为主用`}
+          class={`provider-radio${active ? ' on' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            onActivate()
+          }}
+        />
+        <div class="provider-info">
+          <div class="provider-title-row">
+            <span class="provider-name">{title}</span>
+            <span class={`provider-tag ${status}`}>{tag}</span>
+          </div>
+          <span class="provider-meta">{summary}</span>
+        </div>
+        <Icon name="chevron" size={16} class="provider-chevron" />
+      </div>
+      {open && <div class="provider-body">{children}</div>}
+    </div>
+  )
 }
 
 // Added to the end of the refine prompt; the built-in rules stay in place, so a
@@ -138,160 +205,214 @@ function RefineNotes({ value, save }: { value: string; save: Save }) {
   const [text, setText] = useState(value)
   useEffect(() => setText(value), [value])
   return (
-    <Row title="我的整理要求" description="整理口述时会照做，和默认风格冲突时以这里为准。" stacked>
-      <textarea
-        class="field refine-notes"
-        maxLength={500}
-        value={text}
-        placeholder={'比如：\n英文术语不要翻译，保持原样\n结尾不要加句号\n「咱们」都写成「我们」'}
-        onInput={(e) => setText(e.currentTarget.value)}
-        onBlur={() => text.trim() !== value && save({ refineNotes: text }, text.trim() ? '整理要求已保存' : '已清空整理要求')}
-      />
-    </Row>
+    <textarea
+      class="field refine-notes"
+      maxLength={500}
+      value={text}
+      placeholder={'比如：\n英文术语保持原样，不要翻译\n结尾不要加句号'}
+      onInput={(e) => setText(e.currentTarget.value)}
+      onBlur={() => text.trim() !== value && save({ refineNotes: text }, text.trim() ? '整理要求已保存' : '已清空整理要求')}
+    />
   )
 }
 
 function ModelsPage({ s, save }: { s: PublicSettings; save: Save }) {
   const custom = useCustomService(s, save)
+  const [open, setOpen] = useState<RefineProvider | null>(s.refineProvider)
+  const prevProvider = useRef(s.refineProvider)
+  useEffect(() => {
+    if (s.refineProvider !== prevProvider.current) {
+      prevProvider.current = s.refineProvider
+      setOpen(s.refineProvider)
+    }
+  }, [s.refineProvider])
+
+  const activate = (p: RefineProvider) => {
+    if (s.refineProvider !== p) void save({ refineProvider: p })
+    setOpen(p)
+  }
+  const toggle = (p: RefineProvider) => setOpen((cur) => (cur === p ? null : p))
+
+  const groqStatus = s.refineProvider === 'groq' ? (s.hasApiKey ? 'primary' : 'off') : s.hasApiKey ? 'backup' : 'off'
+  const customStatus = s.refineProvider === 'custom' ? (custom.ready ? 'primary' : 'off') : custom.ready ? 'backup' : 'off'
+  const groqSummary = s.hasApiKey ? `${GROQ_MODEL_NAMES[s.refineModel] ?? s.refineModel} · 免费，最快` : '免费，最快，需代理'
+  const customTitle = customServiceTitle(s.customBaseUrl)
+  const customSummary = custom.ready
+    ? s.customModel
+    : s.hasCustomKey
+      ? '待选择模型'
+      : 'DeepSeek、通义千问、Kimi、OpenAI 等'
+
+  const onAsrChange = (engine: AsrEngine) => {
+    void save({ asrEngine: engine })
+    if (engine === 'groq' && !s.hasApiKey) setOpen('groq')
+  }
 
   return (
-    <div class="set-page">
+    <div class="set-page models-page">
       <h2 class="set-title">模型服务</h2>
-      <Section icon="mic" title="识别与润色">
-        <Row title="语音识别" description={ASR_HINT[s.asrEngine]}>
-          <select class="field select" value={s.asrEngine} onChange={(e) => save({ asrEngine: e.currentTarget.value as AsrEngine })}>
-            <option value="local">本机 SenseVoice（推荐）</option>
-            <option value="siliconflow">云端识别（硅基流动，免费，省内存）</option>
-            <option value="groq">云端 Groq Whisper</option>
-          </select>
-        </Row>
-        <Row title="润色服务" description="去掉口头禅、修正自我更正、补标点。两个都配置时，一个失败会自动换另一个。">
-          <select
-            class="field select"
-            value={s.refineProvider}
-            onChange={(e) => save({ refineProvider: e.currentTarget.value as RefineProvider })}
-          >
-            <option value="groq">Groq（免费，最快）</option>
-            <option value="custom">{serviceOf(s.customBaseUrl)?.name ?? '其他 AI 服务'}</option>
-          </select>
-        </Row>
-        <RefineNotes value={s.refineNotes} save={save} />
-      </Section>
-      {(s.asrEngine === 'siliconflow' || s.hasSiliconflowKey) && (
-        <Section icon="mic" title="硅基流动">
-          <Row
-            title="API key"
-            description={
-              <>
-                注册即可免费使用语音识别，国内直连，不用代理。
-                <a class="link" onClick={() => void window.rea.openExternal(SILICONFLOW_KEYS_URL)}>
-                  去申请 key
-                </a>
-              </>
-            }
-            top
-          >
-            <KeyField
-              placeholder="sk-…  粘贴你的硅基流动 key"
-              source={s.siliconflowKeySource}
-              saved={s.hasSiliconflowKey}
-              test={(k) => window.rea.testSiliconflow(k)}
-              onSaved={(k) => save({ siliconflowKey: k })}
-            />
-          </Row>
-        </Section>
-      )}
-      <Section icon="sparkle" title="Groq">
+
+      <Section icon="mic" title="语音识别">
         <Row
-          title="API key"
+          title="识别引擎"
           description={
             <>
-              免费账号即可，用于云端识别和润色。国内需要开代理才能连上。
-              <a class="link" onClick={() => void window.rea.openExternal(GROQ_KEYS_URL)}>
-                去申请 key
-              </a>
+              {ASR_HINT[s.asrEngine]}
+              {s.asrEngine !== 'siliconflow' && s.siliconflowKeySource === 'settings' && (
+                <span class="inline-key-note">
+                  已存硅基流动 key
+                  <span class="key-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <button type="button" class="key-clear" onClick={() => void save({ siliconflowKey: '' }, '已清除硅基流动 key')}>
+                    清除
+                  </button>
+                </span>
+              )}
             </>
           }
-          top
         >
-          <KeyField
-            placeholder="gsk_…  粘贴你的 Groq key"
-            source={s.apiKeySource}
-            saved={s.hasApiKey}
-            test={(k) => window.rea.testConnection(k)}
-            onSaved={(k) => save({ apiKey: k })}
-          />
-        </Row>
-        <Row title="润色模型">
-          <select class="field select" value={s.refineModel} onChange={(e) => save({ refineModel: e.currentTarget.value })}>
-            <option value="qwen/qwen3.8-27b">Qwen 3.8 27B（推荐）</option>
-            <option value="openai/gpt-oss-120b">GPT-OSS 120B（更稳，稍慢）</option>
+          <select class="field select" value={s.asrEngine} onChange={(e) => onAsrChange(e.currentTarget.value as AsrEngine)}>
+            <option value="local">本机 SenseVoice（推荐）</option>
+            <option value="siliconflow">硅基流动（免费，省内存）</option>
+            <option value="groq">Groq Whisper</option>
           </select>
         </Row>
-        <Row title="试一下" description="用一句口语实际整理一次，看看效果和速度。" top>
-          <TryRefine provider="groq" disabled={!s.hasApiKey} />
-        </Row>
-      </Section>
-      <Section icon="model" title="其他 AI 服务">
-        <Row title="服务商" description="换服务商后要重新填 API key。">
-          <ServiceSelect value={custom.id} onChange={custom.choose} />
-        </Row>
-        {!custom.service && (
-          <Row title="接口地址" description="服务商文档里的 OpenAI 兼容地址，一般以 /v1 结尾。" top>
-            <input
-              class="field wide"
-              type="url"
-              spellcheck={false}
-              value={custom.url}
-              placeholder="https://…/v1"
-              onInput={(e) => custom.setUrl(e.currentTarget.value)}
-              onBlur={custom.saveUrl}
-            />
+        {s.asrEngine === 'siliconflow' && (
+          <div class="inline-subcard">
+            <Row
+              title="硅基流动 API key"
+              description={
+                <>
+                  免费，国内直连。
+                  <a class="link" onClick={() => void window.rea.openExternal(SILICONFLOW_KEYS_URL)}>
+                    去申请 ↗
+                  </a>
+                </>
+              }
+              top
+            >
+              <KeyField
+                placeholder="sk-…  粘贴硅基流动 key"
+                source={s.siliconflowKeySource}
+                saved={s.hasSiliconflowKey}
+                test={(k) => window.rea.testSiliconflow(k)}
+                onSaved={(k) => save({ siliconflowKey: k })}
+                onClear={() => save({ siliconflowKey: '' }, '已清除硅基流动 key')}
+              />
+            </Row>
+          </div>
+        )}
+        {s.hasApiKey && s.asrEngine !== 'groq' && (
+          <Row title="用 Groq 校对英文" description="用 Whisper 辅助校对英文词，关闭后录音不发 Groq。">
+            <Switch label="用 Groq 校对英文" checked={s.whisperReference} onChange={(v) => save({ whisperReference: v })} />
           </Row>
         )}
-        <Row
-          title="API key"
-          description={
-            custom.service && (
-              <>
-                在 {custom.service.name} 官网创建。
-                <a class="link" onClick={() => void window.rea.openExternal(custom.service!.keysUrl)}>
-                  去申请 key
-                </a>
-              </>
-            )
-          }
-          top
-        >
-          <KeyField
-            placeholder="粘贴你的 API key"
-            source={s.customKeySource}
-            saved={s.hasCustomKey}
-            test={async (k) => {
-              const res = await window.rea.testCustom(custom.baseUrl, k)
-              if (res.models) custom.setModels(res.models)
-              return res
-            }}
-            onSaved={(k) => save({ customApiKey: k, customBaseUrl: custom.baseUrl })}
-          />
-        </Row>
-        <Row title="润色模型" description="填好 key 后会自动选好。名字带 reasoner、thinking 的推理模型会明显变慢。" top>
-          <ModelPicker value={s.customModel} models={custom.models} onChange={(m) => save({ customModel: m }, m ? '模型已保存' : undefined)} />
-        </Row>
-        <Row title="试一下" description="用一句口语实际整理一次，看看效果和速度。" top>
-          <TryRefine provider="custom" disabled={!custom.ready} />
-        </Row>
       </Section>
-      <Section icon="folder" title="数据">
-        <Row title="保存录音用于对比" description="每次口述另存一份录音，用于对比不同识别模型的效果。只存在本机。">
-          <Switch label="保存录音" checked={s.saveRecordings} onChange={(v) => save({ saveRecordings: v })} />
-        </Row>
-        <Row title="数据文件夹" description="历史数据库、录音和设置都在这里。">
-          <Button variant="outline" onClick={() => void window.rea.openDataDir()}>
-            <Icon name="folder" />
-            打开
-          </Button>
-        </Row>
+
+      <Section icon="sparkle" title="文字润色" note="主用失败时自动切到备用">
+        <div class="provider-list" role="radiogroup" aria-label="润色服务">
+          <ProviderCard
+            title="Groq"
+            summary={groqSummary}
+            status={groqStatus}
+            active={s.refineProvider === 'groq'}
+            open={open === 'groq'}
+            onActivate={() => activate('groq')}
+            onToggle={() => toggle('groq')}
+          >
+            <Row
+              title="API key"
+              description={
+                <a class="link no-gap" onClick={() => void window.rea.openExternal(GROQ_KEYS_URL)}>
+                  去 Groq 申请 ↗
+                </a>
+              }
+              top
+            >
+              <KeyField
+                placeholder="gsk_…  粘贴 Groq key"
+                source={s.apiKeySource}
+                saved={s.hasApiKey}
+                test={(k) => window.rea.testConnection(k)}
+                onSaved={(k) => save({ apiKey: k })}
+                onClear={() => save({ apiKey: '' }, '已清除 Groq key')}
+              />
+            </Row>
+            <Row title="润色模型">
+              <select class="field select" value={s.refineModel} onChange={(e) => save({ refineModel: e.currentTarget.value })}>
+                <option value="qwen/qwen3.8-27b">Qwen 3.8 27B（推荐）</option>
+                <option value="openai/gpt-oss-120b">GPT-OSS 120B（更稳）</option>
+              </select>
+            </Row>
+            <Row title="测试效果" top>
+              <TryRefine provider="groq" disabled={!s.hasApiKey} />
+            </Row>
+          </ProviderCard>
+
+          <ProviderCard
+            title={customTitle}
+            summary={customSummary}
+            status={customStatus}
+            active={s.refineProvider === 'custom'}
+            open={open === 'custom'}
+            onActivate={() => activate('custom')}
+            onToggle={() => toggle('custom')}
+          >
+            <Row title="服务商" description={s.hasCustomKey ? '切换会清空原 key。' : undefined}>
+              <ServiceSelect value={custom.id} onChange={custom.choose} />
+            </Row>
+            {!custom.service && (
+              <Row title="接口地址" description="OpenAI 兼容地址，通常以 /v1 结尾。" top>
+                <input
+                  class="field wide"
+                  type="url"
+                  spellcheck={false}
+                  value={custom.url}
+                  placeholder="https://…/v1"
+                  onInput={(e) => custom.setUrl(e.currentTarget.value)}
+                  onBlur={custom.saveUrl}
+                />
+              </Row>
+            )}
+            <Row
+              title="API key"
+              description={
+                custom.service && (
+                  <a class="link no-gap" onClick={() => void window.rea.openExternal(custom.service!.keysUrl)}>
+                    去 {custom.service.name} 申请 ↗
+                  </a>
+                )
+              }
+              top
+            >
+              <KeyField
+                placeholder="粘贴 API key"
+                source={s.customKeySource}
+                saved={s.hasCustomKey}
+                test={async (k) => {
+                  const res = await window.rea.testCustom(custom.baseUrl, k)
+                  if (res.models) custom.setModels(res.models)
+                  return res
+                }}
+                onSaved={(k) => save({ customApiKey: k, customBaseUrl: custom.baseUrl })}
+                onClear={() => save({ customApiKey: '' }, '已清除 API key')}
+              />
+            </Row>
+            <Row title="润色模型" description="推理模型（reasoner / thinking）会明显变慢。" top>
+              <ModelPicker value={s.customModel} models={custom.models} onChange={(m) => save({ customModel: m }, m ? '模型已保存' : undefined)} />
+            </Row>
+            <Row title="测试效果" top>
+              <TryRefine provider="custom" disabled={!custom.ready} />
+            </Row>
+          </ProviderCard>
+        </div>
+      </Section>
+
+      <Section icon="edit" title="整理要求" note="和默认风格冲突时以这里为准">
+        <div class="notes-wrap">
+          <RefineNotes value={s.refineNotes} save={save} />
+        </div>
       </Section>
     </div>
   )
@@ -350,7 +471,7 @@ function UpdateNotes({ title, notes }: { title: string; notes: string[] }) {
   )
 }
 
-function AboutPage({ update }: { update: UpdateState }) {
+function AboutPage({ update, s, save }: { update: UpdateState; s: PublicSettings | null; save: Save }) {
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [copied, setCopied] = useState(false)
   useEffect(() => void window.rea.appInfo().then(setInfo), [])
@@ -375,8 +496,13 @@ function AboutPage({ update }: { update: UpdateState }) {
         />
         <Row
           title="隐私"
-          description="录音和历史只存在本机。识别默认在本机完成；选了云端识别，或填了 Groq key（用来再听一遍英文）时，录音会发给对应的服务。润色把转写文字发给你配置的服务。检查更新只连接 GitHub。"
+          description="录音和历史只存在本机。识别默认在本机完成；选了云端识别，或开启了「用 Groq 校对英文」时，录音会发给对应的服务。润色把转写文字发给你配置的服务。检查更新只连接 GitHub。"
         />
+        {s && (
+          <Row title="保存录音用于对比" description="另存每次口述的音频到本机，用于对比不同识别模型的效果。">
+            <Switch label="保存录音" checked={s.saveRecordings} onChange={(v) => save({ saveRecordings: v })} />
+          </Row>
+        )}
         <Row title="诊断信息" description="觉得慢或出错时，复制后发给开发者。只有耗时和设置，不含你说的话和 key。">
           <Button variant="outline" onClick={() => void copyDiagnostics()}>
             {copied ? '✓ 已复制' : '复制'}
@@ -425,7 +551,7 @@ export function SettingsModal({
         <div class="settings-pane">
           {s && page === 'settings' && <GeneralPage s={s} save={save} />}
           {s && page === 'models' && <ModelsPage s={s} save={save} />}
-          {page === 'about' && <AboutPage update={update} />}
+          {page === 'about' && <AboutPage update={update} s={s} save={save} />}
         </div>
         <IconButton class="modal-close" icon="close" label="关闭" onClick={onClose} />
       </div>

@@ -1,7 +1,7 @@
 {
   "name": "rea-typeless",
   "productName": "Saydra",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "description": "Saydra: hold-to-talk voice dictation for Windows and macOS, powered by your own model API key",
   "private": true,
   "type": "module",
@@ -29,6 +29,7 @@
     "test:mac-keys": "tsx scripts/test-mac-keys.ts",
     "test:services": "tsx scripts/test-services.ts",
     "test:live": "tsx scripts/test-live.ts",
+    "test:scene": "tsx scripts/test-scene.ts",
     "build:mac-helper": "mkdir -p output/mac-helper && swiftc -O -target arm64-apple-macos12 src/main/helpers/mac-helper.swift -o output/mac-helper/mac-helper",
     "dist:mac": "npm run build:mac-helper && electron-vite build && electron-builder --mac --arm64 --config electron-builder.yml --publish never"
   },

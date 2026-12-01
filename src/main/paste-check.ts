@@ -38,3 +38,22 @@ export function pasteLanded(
   if (tail && squash(after.before ?? '').endsWith(tail)) return true
   return false
 }
+
+// OLE's bookkeeping for the copy we replaced: it points at a data object that is gone,
+// and makes OLE readers list only the original formats (not our transient marks).
+const STALE_CLIPBOARD_FORMAT = /format="(DataObject|Ole Private Data)"/
+
+export type RestorePlan<T> = { kind: 'skip' } | { kind: 'clear' } | { kind: 'write'; entries: Array<Record<string, T>> }
+
+// Decide how to restore a clipboard snapshot:
+// - null: snapshotting failed, so never clear or overwrite blindly
+// - []: the clipboard was genuinely empty before us, so clear our temporary text
+// - non-empty: strip stale OLE bookkeeping formats; if nothing usable remains, skip
+export function planClipboardRestore<T>(snap: Array<Record<string, T>> | null): RestorePlan<T> {
+  if (snap === null) return { kind: 'skip' }
+  if (!snap.length) return { kind: 'clear' }
+  const entries = snap
+    .map((e) => Object.fromEntries(Object.entries(e).filter(([type]) => !STALE_CLIPBOARD_FORMAT.test(type))))
+    .filter((e) => Object.keys(e).length)
+  return entries.length ? { kind: 'write', entries } : { kind: 'skip' }
+}

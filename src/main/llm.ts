@@ -30,6 +30,23 @@ export interface RequestOptions {
   timeoutMs: number
   attempts?: number // 1 when a fallback provider is waiting, so failures surface fast
   maxRateLimitWaitS?: number
+  signal?: AbortSignal // caller-driven cancel (e.g. live tidy stopped when recording ends)
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((r) => setTimeout(r, ms))
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 export async function apiRequest(ep: Endpoint, path: string, init: RequestInit, opts: RequestOptions): Promise<any> {
@@ -37,11 +54,13 @@ export async function apiRequest(ep: Endpoint, path: string, init: RequestInit, 
   const fail = (message: string, kind: ApiErrorKind, status = 0) => new ApiError(message, kind, ep.name, status)
   let lastError: ApiError | undefined
   for (let attempt = 0; attempt < attempts; attempt++) {
+    if (opts.signal?.aborted) throw opts.signal.reason ?? new DOMException('Aborted', 'AbortError')
     try {
+      const timeout = AbortSignal.timeout(Math.round(opts.timeoutMs)) // throws on fractional ms
       const res = await doFetch(`${ep.baseUrl.replace(/\/$/, '')}${path}`, {
         ...init,
         headers: { Authorization: `Bearer ${ep.apiKey}`, ...(init.headers ?? {}) },
-        signal: AbortSignal.timeout(Math.round(opts.timeoutMs)) // throws on fractional ms
+        signal: opts.signal ? AbortSignal.any([timeout, opts.signal]) : timeout
       })
       if (res.ok) return await res.json()
       const body = await res.text()
@@ -52,12 +71,13 @@ export async function apiRequest(ep: Endpoint, path: string, init: RequestInit, 
         lastError = fail(`${ep.name} 调用太频繁，请稍后再试`, 'rate_limit')
         // Honour retry-after (capped) so the retry does not hit the same limit.
         const wait = Math.min(Number(res.headers.get('retry-after')) || 1, opts.maxRateLimitWaitS ?? 3)
-        if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, wait * 1000))
+        if (attempt < attempts - 1) await sleepAbortable(wait * 1000, opts.signal)
         continue
       }
       lastError = fail(`${ep.name} 返回错误 ${res.status}：${body.slice(0, 200)}`, 'server', res.status)
       if (res.status === 400 || res.status === 404) throw lastError
     } catch (err) {
+      if (opts.signal?.aborted) throw err
       if (err instanceof ApiError && (err.kind === 'auth' || err.kind === 'server')) throw err
       if (err instanceof ApiError) lastError = err
       else if ((err as Error).name === 'TimeoutError') lastError = fail(`${ep.name} 响应超时`, 'timeout')
@@ -93,6 +113,7 @@ export interface ChatOptions {
   wrapTag?: string // user text goes inside <tag>…</tag> so the model never answers it; '' sends it as is
   maxTokens?: number
   temperature?: number
+  signal?: AbortSignal
 }
 
 // One system + user turn, returning the cleaned text.
@@ -114,7 +135,8 @@ export async function chat(ep: Endpoint, model: string, system: string, text: st
     {
       timeoutMs: opts.timeoutMs ?? 20_000 + text.length * 10,
       attempts: opts.attempts,
-      maxRateLimitWaitS: opts.maxRateLimitWaitS
+      maxRateLimitWaitS: opts.maxRateLimitWaitS,
+      signal: opts.signal
     }
   )
   // Never paste half a dictation: a cut-off answer makes the caller fall back to the transcript.
@@ -128,13 +150,37 @@ export interface ChatTarget {
   model: string
 }
 
+const COOLDOWN_KINDS = new Set<ApiErrorKind>(['auth', 'network', 'timeout', 'rate_limit'])
+
+// Temporary skip list for providers that just failed (e.g. proxy off → 403, or rate limit),
+// so background requests like live-tidy do not stall on the same broken target every sentence.
+export function createTargetCooldown(cooldownMs = 5 * 60_000, now: () => number = Date.now) {
+  const until = new Map<string, number>()
+  const key = (t: ChatTarget) => `${t.endpoint.baseUrl}#${t.model}`
+  return {
+    filter: (targets: ChatTarget[]) => {
+      const t = now()
+      return targets.filter((x) => (until.get(key(x)) ?? 0) <= t)
+    },
+    fail(target: ChatTarget, kind: ApiErrorKind): void {
+      if (COOLDOWN_KINDS.has(kind)) until.set(key(target), now() + cooldownMs)
+    },
+    succeed(target: ChatTarget): void {
+      until.delete(key(target))
+    },
+    clear(): void {
+      until.clear()
+    }
+  }
+}
+
 // Try each target in order. With a fallback waiting, the first try gets a
 // short budget and no retry: a fast second provider beats a slow first one.
 export async function chatWithFallback(
   targets: ChatTarget[],
   system: string,
   text: string,
-  opts: { longText?: boolean; wrapTag?: string; maxTokens?: number; temperature?: number; timeoutMs?: number } = {}
+  opts: { longText?: boolean; wrapTag?: string; maxTokens?: number; temperature?: number; timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<{ text: string; target: ChatTarget; errors: ApiError[] }> {
   const errors: ApiError[] = []
   for (const [i, target] of targets.entries()) {
@@ -144,12 +190,14 @@ export async function chatWithFallback(
         wrapTag: opts.wrapTag,
         maxTokens: opts.maxTokens,
         temperature: opts.temperature,
+        signal: opts.signal,
         ...(hasNext && !opts.longText
           ? { timeoutMs: opts.timeoutMs ?? 4000 + text.length * 20, attempts: 1 }
           : { timeoutMs: opts.timeoutMs, maxRateLimitWaitS: opts.longText ? 20 : 3 }) // a long dictation is worth waiting for the token bucket
       })
       return { text: out, target, errors }
     } catch (err) {
+      if (opts.signal?.aborted) throw err
       if (!(err instanceof ApiError)) throw err
       errors.push(err)
     }

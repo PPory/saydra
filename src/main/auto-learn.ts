@@ -16,7 +16,10 @@ import { watchedInfo, watchFocus, type FocusInfo } from './platform/helper'
 
 const BASELINE_AFTER_MS = [150, 600, 1500] // some boxes show the paste a little late
 const POLL_MS = 1000
-const AFTER_KEY_MS = 150
+const BIG_DOC_POLL_MS = 2000 // large docs / terminals: ease UIA pressure on the target app
+const AFTER_KEY_MS = 250
+const BIG_DOC_AFTER_KEY_MS = 600
+const BIG_DOC_CHARS = 4000
 const IDLE_MS = 5000 // no change for this long: judge what is there, keep watching
 const FIRST_EDIT_WITHIN_MS = 60_000 // nothing touched by then: stop
 const MAX_TRACK_MS = 3 * 60_000
@@ -36,6 +39,7 @@ type EndReason = 'sent' | 'gone' | 'next-dictation' | 'no-edit' | 'timeout'
 interface Session {
   pasted: string
   app: string
+  bigDoc: boolean
   baseline: string
   last: string // latest reading with a fix in the pasted text
   judged: string // `last` as of the latest judgement
@@ -74,10 +78,11 @@ export async function learnFrom(
   const edits = findEdits(pasted, baseline, current).filter((e) => !seen.has(`${e.removed}→${e.added}`))
   const result = { words: [] as string[], heard: [] as Learned['heard'], edits: edits.length, asked: false }
   if (!edits.length) return result
-  for (const e of edits) seen.add(`${e.removed}→${e.added}`)
   const targets = refineTargets(200)
   if (!targets.length) return result
   const res = await chatWithFallback(targets, LEARN_PROMPT, learnUserMessage(edits), { wrapTag: '', maxTokens: 200, timeoutMs: 15_000 })
+  // Mark judged only after the model answered, so a transient error does not drop a fix forever.
+  for (const e of edits) seen.add(`${e.removed}→${e.added}`)
   const db = getDb()
   const named = parseLearnReply(res.text)
   result.asked = true
@@ -182,9 +187,11 @@ export async function trackPaste(pasted: string): Promise<void> {
   if (!holdsPasted(info.text, pasted)) return hooks.log(`${await app} skip=paste-not-found type=${info.type ?? '?'} len=${info.text.length}`)
 
   const startedAt = Date.now()
+  const bigDoc = info.text.length > BIG_DOC_CHARS
   const s: Session = {
     pasted,
     app: await app,
+    bigDoc,
     baseline: info.text,
     last: info.text,
     judged: info.text,
@@ -200,7 +207,7 @@ export async function trackPaste(pasted: string): Promise<void> {
     poll: setInterval(() => {
       void read(s)
       if (!s.touched && Date.now() - startedAt > FIRST_EDIT_WITHIN_MS) end(s, 'no-edit')
-    }, POLL_MS),
+    }, bigDoc ? BIG_DOC_POLL_MS : POLL_MS),
     limit: setTimeout(() => end(s, 'timeout'), MAX_TRACK_MS),
     stats: { edits: 0, asked: 0, noModel: 0, words: 0, heard: 0 }
   }
@@ -213,7 +220,7 @@ export function noteKey(): void {
   const s = session
   if (!s) return
   clearTimeout(s.afterKey)
-  s.afterKey = setTimeout(() => void read(s), AFTER_KEY_MS)
+  s.afterKey = setTimeout(() => void read(s), s.bigDoc ? BIG_DOC_AFTER_KEY_MS : AFTER_KEY_MS)
 }
 
 // A new dictation is starting: one last look at the previous box, then let it go.

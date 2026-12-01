@@ -4,7 +4,7 @@
 // the end; this only makes the caption read like text.
 import { acceptTidy } from '../shared/live-text'
 import { groqEndpoint } from './groq'
-import { ApiError, chatWithFallback, type ChatTarget } from './llm'
+import { ApiError, chat, createTargetCooldown, type ChatTarget } from './llm'
 import { LIVE_TIDY_PROMPT } from './prompts'
 import { customEndpoint } from './providers'
 import { getApiKey, getCustomModel } from './settings'
@@ -13,6 +13,13 @@ import { isFillerOnly } from './text-tidy'
 // Groq's free limits are per model: this one does not eat into the refine model's.
 const GROQ_TIDY_MODEL = 'openai/gpt-oss-20b'
 const TIMEOUT_MS = 6000
+// A provider that fails here (e.g. proxy off → Groq 403, or rate limit) sits out
+// for a few minutes so later sentences go straight to the fallback without waiting.
+const cooldown = createTargetCooldown(5 * 60_000)
+
+export function resetLiveTidyCooldown(): void {
+  cooldown.clear()
+}
 
 // Groq first (free), then the user's own service (may cost a little).
 function targets(): ChatTarget[] {
@@ -29,18 +36,42 @@ export interface LiveTidy {
   // All sentences settled so far (oldest first, never changing once given).
   update(sentences: string[]): void
   readonly polished: Array<string | undefined> // by sentence; undefined until tidied or if rejected
-  stop(): void // nothing new is sent; a request in flight still lands
+  stop(): void // cancel any request in flight and send no more
   stats(): { ok: number; total: number }
 }
 
 export function createLiveTidy(onPolished: () => void): LiveTidy {
   const to = targets()
   const polished: Array<string | undefined> = []
+  const abort = new AbortController()
   let queue: string[] = []
   let sent = 0
   let ok = 0
   let busy = false
   let stopped = false
+
+  async function tidyOne(sentence: string): Promise<string | null> {
+    for (const target of cooldown.filter(to)) {
+      if (stopped || abort.signal.aborted) return null
+      try {
+        const text = await chat(target.endpoint, target.model, LIVE_TIDY_PROMPT, sentence, {
+          temperature: 0,
+          maxTokens: 300,
+          timeoutMs: TIMEOUT_MS,
+          attempts: 1,
+          signal: abort.signal
+        })
+        cooldown.succeed(target)
+        return text
+      } catch (err) {
+        if (stopped || abort.signal.aborted) return null
+        if (err instanceof ApiError) cooldown.fail(target, err.kind)
+        // The caption keeps the sentence as heard; never the user's words in the log.
+        console.warn('live tidy failed', err instanceof ApiError ? `${err.provider}:${err.kind}` : err)
+      }
+    }
+    return null
+  }
 
   async function drain(): Promise<void> {
     if (busy) return
@@ -54,21 +85,13 @@ export function createLiveTidy(onPolished: () => void): LiveTidy {
         onPolished()
         continue
       }
-      try {
-        const { text } = await chatWithFallback(to, LIVE_TIDY_PROMPT, queue[i], {
-          temperature: 0,
-          maxTokens: 300,
-          timeoutMs: TIMEOUT_MS
-        })
-        if (process.env.REA_SELFTEST_WAV) console.log(`  tidy #${i} ${acceptTidy(queue[i], text) ? 'ok' : 'rejected'}: ${queue[i]} → ${text}`)
-        if (acceptTidy(queue[i], text)) {
-          polished[i] = text
-          ok++
-          onPolished()
-        }
-      } catch (err) {
-        // The caption keeps the sentence as heard; never the user's words in the log.
-        console.warn('live tidy failed', err instanceof ApiError ? `${err.provider}:${err.kind}` : err)
+      const text = await tidyOne(queue[i])
+      if (stopped || text === null) continue
+      if (process.env.REA_SELFTEST_WAV) console.log(`  tidy #${i} ${acceptTidy(queue[i], text) ? 'ok' : 'rejected'}: ${queue[i]} → ${text}`)
+      if (acceptTidy(queue[i], text)) {
+        polished[i] = text
+        ok++
+        onPolished()
       }
     }
     busy = false
@@ -83,6 +106,7 @@ export function createLiveTidy(onPolished: () => void): LiveTidy {
     polished,
     stop() {
       stopped = true
+      abort.abort()
     },
     stats: () => ({ ok, total: queue.length })
   }

@@ -1,29 +1,47 @@
 import type { Language } from '../shared/languages'
 import type { FocusContext, Scene } from '../shared/types'
 
-// App executables (Windows) or bundles (macOS) and window-title keywords that identify
-// a scene. Browsers are judged by the tab title: neither system gives us the URL
-// without an extra permission prompt.
+// Multi-module apps (work suites, terminals) check sub-scene title cues first so
+// Feishu Docs isn't treated as chat and Claude Code in a terminal isn't treated as
+// raw code. Dedicated apps are matched directly so a WeChat group named "Claude"
+// stays chat. Browsers and unknown apps fall through to TITLE_SCENES.
+const SUITE_APPS = /^(feishu|lark|dingtalk|teams)\.exe$|^(飞书|feishu|lark|钉钉|dingtalk|microsoft teams.*)\.app$/i
+const SUITE_DOC = /飞书云文档|飞书文档|钉钉文档|云文档|多维表格|知识库|思维笔记|lark docs|dingtalk docs|\bdocs\b|\bwiki\b/i
+const SUITE_EMAIL = /飞书邮箱|钉钉邮箱|邮箱|\bmail\b/i
+
+const TERMINAL_APPS =
+  /^(windowsterminal|wt|powershell|pwsh|cmd|conhost|mintty|alacritty|wezterm-gui|tabby|warp|ghostty)\.exe$|^(terminal|终端|iterm2?|warp|ghostty|wezterm|alacritty|tabby)\.app$/i
+const TERMINAL_AI = /\b(claude|codex|gemini|aider|opencode|copilot)\b/i
+
 const APP_SCENES: Array<[RegExp, Scene]> = [
-  [/^(wechat|weixin|qq|feishu|lark|dingtalk|slack|telegram|discord|whatsapp|teams)\.exe$/i, 'chat'],
-  [/^(outlook|thunderbird|foxmail|mailmaster)\.exe$/i, 'email'],
-  [/^(winword|wps|notion|obsidian|typora|onenote)\.exe$/i, 'document'],
-  [/^(code|cursor|windsurf|idea64|pycharm64|windowsterminal|wt|powershell|pwsh|cmd)\.exe$/i, 'code'],
-  [/^(wechat|微信|qq|飞书|feishu|lark|钉钉|dingtalk|slack|telegram|discord|whatsapp|microsoft teams.*|messages|信息)\.app$/i, 'chat'],
+  [/^(wechat|weixin|wxwork|qq|tim|slack|telegram|discord|whatsapp|element)\.exe$/i, 'chat'],
+  [/^(outlook|olk|thunderbird|foxmail|mailmaster)\.exe$/i, 'email'],
+  [/^(winword|wps|notion|obsidian|typora|onenote|siyuan|logseq)\.exe$/i, 'document'],
+  [/^(claude|chatgpt|doubao|cherrystudio|cherry studio|kimi|deepseek|yuanbao|chatbox|lm studio|jan)\.exe$/i, 'ai'],
+  [/^(code|cursor|windsurf|antigravity|trae|zed|idea64|pycharm64|webstorm64|goland64|rider64|clion64|datagrip64|devenv|sublime_text|notepad\+\+)\.exe$/i, 'code'],
+  [/^(wechat|微信|企业微信|wecom|qq|slack|telegram|discord|whatsapp|messages|信息|element)\.app$/i, 'chat'],
   [/^(mail|邮件|microsoft outlook|spark.*|thunderbird|foxmail)\.app$/i, 'email'],
-  [/^(microsoft word|wps office|pages|notion|obsidian|typora|microsoft onenote|notes|备忘录|bear)\.app$/i, 'document'],
-  [/^(visual studio code|cursor|windsurf|zed|xcode|intellij idea.*|pycharm.*|terminal|终端|iterm|warp|ghostty)\.app$/i, 'code']
+  [/^(microsoft word|wps office|pages|notion|obsidian|typora|microsoft onenote|notes|备忘录|bear|siyuan|logseq|craft|ulysses)\.app$/i, 'document'],
+  [/^(claude|chatgpt|豆包|doubao|cherry studio|kimi|deepseek|元宝|chatbox|lm studio|jan)\.app$/i, 'ai'],
+  [/^(visual studio code|code|cursor|windsurf|antigravity|trae|zed|xcode|intellij idea.*|pycharm.*|webstorm.*|goland.*|rider.*|clion.*|datagrip.*|sublime text)\.app$/i, 'code']
 ]
 
+// Browsers and unknown apps: specific doc/mail titles come before generic chat brand names.
 const TITLE_SCENES: Array<[RegExp, Scene]> = [
-  [/chatgpt|claude|gemini|deepseek|kimi|豆包|通义|元宝/i, 'ai'],
-  [/gmail|outlook|邮箱|mail/i, 'email'],
-  [/slack|discord|whatsapp|telegram|微信|飞书|钉钉/i, 'chat'],
-  [/notion|飞书文档|google docs|腾讯文档|语雀|wiki|confluence/i, 'document'],
-  [/github|gitlab|stack overflow|vs code/i, 'code']
+  [/chatgpt|claude|gemini|deepseek|kimi|豆包|通义|元宝|perplexity|grok/i, 'ai'],
+  [/gmail|outlook|飞书邮箱|qq邮箱|网易邮箱|邮箱|webmail|\bmail\b/i, 'email'],
+  [/notion|飞书云文档|飞书文档|钉钉文档|云文档|google docs|腾讯文档|金山文档|语雀|石墨文档|多维表格|知识库|wiki|confluence/i, 'document'],
+  [/github|gitlab|stack overflow|vs code|codepen|codesandbox/i, 'code'],
+  [/slack|discord|whatsapp|telegram|微信|飞书|钉钉|teams/i, 'chat']
 ]
 
 export function detectScene(appName: string, title: string): Scene {
+  if (SUITE_APPS.test(appName)) {
+    if (SUITE_DOC.test(title)) return 'document'
+    if (SUITE_EMAIL.test(title)) return 'email'
+    return 'chat'
+  }
+  if (TERMINAL_APPS.test(appName)) return TERMINAL_AI.test(title) ? 'ai' : 'code'
   for (const [re, scene] of APP_SCENES) if (re.test(appName)) return scene
   for (const [re, scene] of TITLE_SCENES) if (re.test(title)) return scene
   return 'other'

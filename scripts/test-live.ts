@@ -2,6 +2,7 @@
 // shows while audio streams in, and how that text is laid out on the card.
 // Usage: npm run test:live
 import { createLivePreview, GAP_MS, LIVE_RATE as RATE, sentenceEnd } from '../src/main/asr/live'
+import { chat, createTargetCooldown, setFetch, type ChatTarget } from '../src/main/llm'
 import { acceptTidy, displayText, joinLive, revealStep } from '../src/shared/live-text'
 
 let failed = 0
@@ -142,6 +143,41 @@ void (async () => {
   check('corrections show at once, only the growth is typed', fix.now === '提出三个' && fix.pending === '问题', JSON.stringify(fix))
   const shrink = revealStep('提出相作用', '提出三')
   check('shorter text replaces at once', shrink.now === '提出三' && shrink.pending === '', JSON.stringify(shrink))
+
+  // --- live-tidy cooldown & abort -------------------------------------------
+  let clock = 1000
+  const cd = createTargetCooldown(5000, () => clock)
+  const groq: ChatTarget = { endpoint: { name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', apiKey: 'k' }, model: 'm1' }
+  const custom: ChatTarget = { endpoint: { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'k' }, model: 'm2' }
+  cd.fail(groq, 'auth')
+  check('cooldown skips failed auth target', cd.filter([groq, custom]).length === 1 && cd.filter([groq, custom])[0] === custom)
+  cd.fail(custom, 'server')
+  check('server error does not cool down target', cd.filter([groq, custom]).length === 1 && cd.filter([groq, custom])[0] === custom)
+  clock += 5000
+  check('cooldown expires after window', cd.filter([groq, custom]).length === 2)
+  cd.fail(groq, 'rate_limit')
+  cd.clear()
+  check('clear resets cooldown immediately', cd.filter([groq, custom]).length === 2)
+
+  // AbortSignal cancels an in-flight chat without retrying
+  let calls = 0
+  setFetch(((_url: unknown, init?: RequestInit) => {
+    calls++
+    return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new DOMException('Aborted', 'AbortError')))
+    })
+  }) as typeof fetch)
+  const ac = new AbortController()
+  const p = chat(groq.endpoint, groq.model, 'sys', '你好', { timeoutMs: 5000, attempts: 2, signal: ac.signal })
+  setTimeout(() => ac.abort(), 20)
+  let aborted = false
+  try {
+    await p
+  } catch {
+    aborted = ac.signal.aborted
+  }
+  setFetch(fetch)
+  check('chat aborts cleanly on AbortSignal without retrying', aborted && calls === 1, `aborted=${aborted} calls=${calls}`)
 
   console.log(failed ? `\n${failed} failed` : '\nall passed')
   process.exit(failed ? 1 : 0)

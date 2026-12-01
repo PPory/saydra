@@ -6,12 +6,23 @@ import { LANGUAGES, languageName, MAX_TRANSLATE_LANGUAGES } from '../../../share
 import { DEFAULT_BINDINGS, type Shortcut } from '../../../shared/keys'
 import { Button, Icon, IconButton, KeyCaps, Modal, type IconName } from '../ui'
 
-export function Section({ icon, title, children }: { icon: IconName; title: string; children: ComponentChildren }) {
+export function Section({
+  icon,
+  title,
+  note,
+  children
+}: {
+  icon: IconName
+  title: string
+  note?: string
+  children: ComponentChildren
+}) {
   return (
     <section class="set-section">
       <header class="set-section-head">
         <Icon name={icon} />
-        {title}
+        <span>{title}</span>
+        {note && <span class="set-section-note">{note}</span>}
       </header>
       <div>{children}</div>
     </section>

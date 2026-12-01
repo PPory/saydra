@@ -10,7 +10,7 @@ import { toItem } from './db'
 import { bundledNotes } from './bundled-notes'
 import { formatDiagnostics } from './diagnostics'
 import { refineTargets } from './providers'
-import { getApiKey, getAsrEngine } from './settings'
+import { getApiKey, getAsrEngine, getWhisperReference } from './settings'
 import type { ShortcutCapture } from './shortcut-capture'
 import { deleteFiles, getDb } from './store'
 import { getHub, showAnswerCard } from './windows'
@@ -51,7 +51,7 @@ export async function diagnostics(): Promise<string> {
     `网络：连 Groq 走 ${proxy}`,
     // A load error may name a file under the user's home folder: leave the path out.
     `识别：${ASR_NAMES[engine]}${failed ? `（本地模型加载失败：${failed.message.replace(/[A-Za-z]:\\\S*|\/Users\/\S*/g, '<路径>')}）` : ''}` +
-      (engine !== 'groq' && getApiKey() ? ' · 有 Groq key，英文会让 Whisper 再听一遍' : ''),
+      (engine !== 'groq' && getApiKey() && getWhisperReference() ? ' · 已开启 Groq Whisper 校对英文' : ''),
     `润色：${refine.length ? refine.join(' → 备用 ') : '未配置'}`
   ]
   return formatDiagnostics({ about, perfLog: await read('perf.log'), barLog: await read('bar.log') })

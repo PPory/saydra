@@ -116,13 +116,15 @@ export function KeyField({
   source,
   saved,
   test,
-  onSaved
+  onSaved,
+  onClear
 }: {
   placeholder: string
   source: KeySource
   saved: boolean
   test: (key: string) => Promise<{ ok: boolean; message: string; models?: string[] }>
   onSaved: (key: string, models?: string[]) => Promise<void>
+  onClear?: () => Promise<void>
 }) {
   const [value, setValue] = useState('')
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null)
@@ -138,6 +140,17 @@ export function KeyField({
       setStatus({ ok: true, message: `${res.message}，已保存` })
     }
     setBusy(false)
+  }
+  const clear = async () => {
+    if (!onClear || busy) return
+    setBusy(true)
+    try {
+      await onClear()
+      setValue('')
+      setStatus(null)
+    } finally {
+      setBusy(false)
+    }
   }
   return (
     <div class="key-field">
@@ -157,7 +170,19 @@ export function KeyField({
         </Button>
       </div>
       <p class={`key-status ${status ? (status.ok ? 'ok' : 'err') : ''}`}>
-        {status?.message ?? <span class={`badge${source !== 'none' ? ' on' : ''}`}>{sourceLabel(source)}</span>}
+        <span>
+          {status?.message ?? <span class={`key-state${source !== 'none' ? ' on' : ''}`}>{sourceLabel(source)}</span>}
+        </span>
+        {source === 'settings' && onClear && (
+          <>
+            <span class="key-sep" aria-hidden="true">
+              ·
+            </span>
+            <button type="button" class="key-clear" disabled={busy} onClick={() => void clear()}>
+              清除
+            </button>
+          </>
+        )}
       </p>
     </div>
   )
