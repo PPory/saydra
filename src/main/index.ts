@@ -78,6 +78,7 @@ import {
   getSaveRecordings,
   getShortcuts,
   getShowIdleBar,
+  getPasteMissedAlert,
   getLivePreview,
   getWhisperReference,
   getSiliconflowKey,
@@ -536,8 +537,6 @@ async function processRecording(job: Job): Promise<string | null> {
     if (job.mode === 'ask' && !(await job.selection)) job.mode = 'dictate'
     // REA_SELFTEST_CANCEL=refining: Esc while the text is being refined
     if (SELFTEST_WAV && process.env.REA_SELFTEST_CANCEL === 'refining' && !job.fromHub && !selftestCancelled) selftestCancel()
-    // What the focused box holds before we paste, to tell afterwards whether it took it.
-    const beforePaste = job.fromHub || SELFTEST_WAV ? null : focusInfo(PASTE_CHECK_CHARS)
     if (!raw) {
       perf.result = 'no-speech'
       if (job.fromHub) return '没有检测到语音'
@@ -572,12 +571,20 @@ async function processRecording(job: Job): Promise<string | null> {
       } else if (!SELFTEST_WAV) {
         t = performance.now()
         const seq = recordingSeq
+        const checkMissed = getPasteMissedAlert()
+        let keySeqAtPaste = userKeySeq
         await pasteText(out.text, {
-          landed: () => checkPaste(beforePaste, out.text),
+          before: checkMissed
+            ? () => {
+                keySeqAtPaste = userKeySeq
+                return focusInfo(PASTE_CHECK_CHARS)
+              }
+            : undefined,
+          landed: checkMissed ? (was) => checkPaste(was, out.text, keySeqAtPaste) : undefined,
           pressed: () => ((perf.paste = performance.now() - t), delivered()),
           onSettled: (landed) => {
             if (seq !== recordingSeq) return // user already started a new dictation
-            if (landed === false) pasteMissedAlert(out.text)
+            if (landed === false && getPasteMissedAlert()) pasteMissedAlert(out.text)
             else if (job.mode === 'dictate') void trackPaste(out.text)
           }
         })
@@ -680,27 +687,40 @@ async function processRecording(job: Job): Promise<string | null> {
 const loopDelay = monitorEventLoopDelay({ resolution: 20 })
 loopDelay.enable()
 
+const PASTE_RETRY_WAIT_MS = 500
+const PASTE_MISSED_AUTOHIDE_MS = 10_000
+
 // Read the box again after Ctrl+V; a slow app gets one more look before we call it a miss.
-async function checkPaste(before: Promise<FocusInfo | null> | null, text: string): Promise<boolean | null> {
-  const was = await before
-  if (!was) return logPasteCheck(null, null, null), null
+// Any physical key press after before-paste (e.g. quick Enter to send) makes the check
+// uncertain so we never pop up a false miss card.
+async function checkPaste(was: FocusInfo | null, text: string, keySeqAtPaste: number): Promise<boolean | null> {
+  if (!was) return logPasteCheck(null, null, null, 'no-before'), null
+  if (userKeySeq !== keySeqAtPaste) return logPasteCheck(was, null, null, 'user-key'), null
   let now = await focusInfo(PASTE_CHECK_CHARS)
   let landed = pasteLanded(was, now, text, platform.notText)
   if (landed === false) {
-    await new Promise((r) => setTimeout(r, 400))
+    if (userKeySeq !== keySeqAtPaste) return logPasteCheck(was, now, null, 'user-key'), null
+    await new Promise((r) => setTimeout(r, PASTE_RETRY_WAIT_MS))
+    if (userKeySeq !== keySeqAtPaste) return logPasteCheck(was, now, null, 'user-key'), null
     now = await focusInfo(PASTE_CHECK_CHARS)
     landed = pasteLanded(was, now, text, platform.notText)
+    if (landed === false && userKeySeq !== keySeqAtPaste) return logPasteCheck(was, now, null, 'user-key'), null
   }
   logPasteCheck(was, now, landed)
   return landed
 }
 
 // userData/paste-check.log: one line per paste with what the check saw (control type,
-// window class, whether text was readable), never the text itself. For tuning pasteLanded.
-function logPasteCheck(was: FocusInfo | null, now: FocusInfo | null, landed: boolean | null): void {
+// window class, whether text was readable/empty), never the text itself. For tuning pasteLanded.
+function logPasteCheck(was: FocusInfo | null, now: FocusInfo | null, landed: boolean | null, reason?: string): void {
   const show = (f: FocusInfo | null) =>
-    f ? `${f.type ?? '?'}/${f.cls ?? '?'}/${f.text === undefined ? 'no-text' : 'text'}${f.pid === was?.pid ? '' : '/other-app'}` : 'none'
-  appendLog('paste-check.log', `${landed === null ? 'unknown' : landed ? 'landed' : 'missed'} before=${show(was)} after=${show(now)}`)
+    f
+      ? `${f.type ?? '?'}/${f.cls ?? '?'}/${f.text === undefined ? 'no-text' : f.text === '' ? 'empty' : 'text'}${f.pid === was?.pid ? '' : '/other-app'}`
+      : 'none'
+  appendLog(
+    'paste-check.log',
+    `${landed === null ? 'unknown' : landed ? 'landed' : 'missed'} before=${show(was)} after=${show(now)}${reason ? ` (${reason})` : ''}`
+  )
 }
 
 // userData/bar.log: times the bar had to be brought back before a dictation, and
@@ -717,8 +737,8 @@ function appendLog(name: string, text: string): void {
     .catch((err) => console.warn(`${name} failed`, err))
 }
 
-// The 「复制最后的转录」 card: the text in quotes and a 复制 button. It stays
-// until closed or the next dictation, and leaves the clipboard alone until asked.
+// The 「复制最后的转录」 card: the text in quotes and a 复制 button. Auto-hides
+// (pausing on hover) and leaves the clipboard alone until asked.
 let missedText = ''
 function pasteMissedAlert(text: string): void {
   missedText = text
@@ -726,7 +746,8 @@ function pasteMissedAlert(text: string): void {
     id: 'paste-missed',
     title: '复制最后的转录',
     quote: text.replace(/\s+/g, ' ').trim(),
-    actions: [{ label: '复制', action: 'copy-last', doneLabel: '已复制' }]
+    actions: [{ label: '复制', action: 'copy-last', doneLabel: '已复制' }],
+    autoHideMs: PASTE_MISSED_AUTOHIDE_MS
   })
 }
 
@@ -1152,6 +1173,7 @@ function wireIpc(): void {
     if (input.siliconflowKey !== undefined) sfKeyWarned = false
     nativeTheme.themeSource = getAppearance()
     bar.webContents.send(IPC.showIdleBar, getShowIdleBar())
+    if (input.pasteMissedAlert === false) bar.webContents.send(IPC.clearAlert, 'paste-missed')
     if (getAsrEngine() === 'local') void preloadLocalAsr(modelsRoot()).catch(() => {})
     if (getHistoryRetention() !== retention) {
       await pruneHistory()
@@ -1225,9 +1247,13 @@ const usesFn = () => Object.values(getShortcuts()).some((keys) => keys.includes(
 
 let stopKeyHook: (() => void) | null = null
 let escClosedCard = false
+let userKeySeq = 0 // increments on every physical key press (injected Ctrl+V is ignored by the hook)
 
 function onKey(vk: number, down: boolean): boolean {
-  if (down) noteKey() // auto-learn reads the box it watches again
+  if (down) {
+    userKeySeq++
+    noteKey() // auto-learn reads the box it watches again
+  }
   // While the settings page records a shortcut, keys go to it instead of dictation.
   if (capture.active) return capture.key(vk, down)
   // Esc closes the answer card (and only that: the app underneath never sees it).

@@ -6,11 +6,14 @@ import type { FocusInfo } from './platform/helper'
 
 // How much text before the caret to read for the check (see pasteLanded).
 export const PASTE_CHECK_CHARS = 60
+// Must match MaxDoc in win-helper.ps1 and maxDoc in mac-helper.swift.
+export const MAX_DOC_CHARS = 20_000
 
 // Windows: focus on these is not a place text can go (a desktop icon, a list, a button...).
+// DataItem is excluded because spreadsheet cells (Excel, WPS) accept Ctrl+V directly.
 // macOS has no such rules yet: there only an unchanged box counts as a miss.
 const NOT_TEXT = new Set([
-  'Button', 'CheckBox', 'DataItem', 'Hyperlink', 'Image', 'List', 'ListItem', 'Menu', 'MenuBar', 'MenuItem',
+  'Button', 'CheckBox', 'Hyperlink', 'Image', 'List', 'ListItem', 'Menu', 'MenuBar', 'MenuItem',
   'RadioButton', 'ScrollBar', 'Slider', 'Tab', 'TabItem', 'Thumb', 'TitleBar', 'ToolBar', 'Tree', 'TreeItem'
 ])
 
@@ -20,7 +23,7 @@ const NOT_TEXT_CLASSES = new Set(['SysListView32', 'Progman', 'WorkerW', 'Shell_
 
 export const winNotText = (f: FocusInfo): boolean => (!!f.type && NOT_TEXT.has(f.type)) || (!!f.cls && NOT_TEXT_CLASSES.has(f.cls))
 
-const squash = (s: string) => s.replace(/\s+/g, '')
+const squash = (s: string) => s.replace(/[\s\u200B-\u200D\uFEFF]+/g, '')
 
 export function pasteLanded(
   before: FocusInfo | null,
@@ -32,10 +35,22 @@ export function pasteLanded(
   if (after.text === undefined) return notText(after) && notText(before) ? false : null
   if (before.text === undefined) return null
   if (after.text !== before.text) return true
+  const wanted = squash(text)
+  if (!wanted) return null
+  // Replacing a selection with identical text leaves the box unchanged.
+  if (before.selection && squash(before.selection) === wanted) return true
   // Long documents are read only up to a cap, so a paste past it doesn't change
   // `text`; the text just before the caret then ends with what we pasted.
-  const tail = squash(text).slice(-20)
+  const tail = wanted.slice(-20)
   if (tail && squash(after.before ?? '').endsWith(tail)) return true
+  // Past the read cap without caret context (e.g. ValuePattern), we cannot tell.
+  if (before.text.length >= MAX_DOC_CHARS && after.before === undefined) return null
+  // Focus moved to another control inside the same app, or the control's class changed.
+  if (before.type !== after.type || before.cls !== after.cls) return null
+  // Empty -> empty on a control that can take text: canvas/hidden-textarea editors
+  // (cloud docs, Monaco/VS Code, custom inputs) keep their proxy box empty, and
+  // hitting Enter right away clears chat boxes. Non-text controls still count as missed.
+  if (before.text === '' && after.text === '') return notText(after) && notText(before) ? false : null
   return false
 }
 

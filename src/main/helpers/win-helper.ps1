@@ -33,7 +33,8 @@ public static class ReaHelper {
         object p;
         if (el.TryGetCurrentPattern(TextPattern.Pattern, out p)) {
             var tp = (TextPattern)p;
-            r["text"] = tp.DocumentRange.GetText(MaxDoc);
+            var doc = tp.DocumentRange.GetText(MaxDoc);
+            if (doc != null) r["text"] = doc;
             var sel = tp.GetSelection();
             if (sel.Length > 0) {
                 var s = sel[0];
@@ -47,8 +48,8 @@ public static class ReaHelper {
                 }
             }
         } else if (el.TryGetCurrentPattern(ValuePattern.Pattern, out p)) {
-            var v = ((ValuePattern)p).Current.Value ?? "";
-            r["text"] = v.Length > MaxDoc ? v.Substring(0, MaxDoc) : v;
+            var v = ((ValuePattern)p).Current.Value;
+            if (v != null) r["text"] = v.Length > MaxDoc ? v.Substring(0, MaxDoc) : v;
         }
         return r;
     }

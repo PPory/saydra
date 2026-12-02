@@ -109,23 +109,42 @@ export async function copySelection(appName: string | null): Promise<string | nu
   }
 }
 
-export interface PasteOptions {
-  landed?: () => Promise<boolean | null>
+export interface PasteOptions<T = unknown> {
+  // Captured right before Ctrl+V (in parallel with clipboard prep); dropped if slow
+  // so paste is never held up or raced against Ctrl+V.
+  before?: () => Promise<T | null>
+  landed?: (before: T | null) => Promise<boolean | null>
   pressed?: () => void
   onSettled?: (ok: boolean | null) => void
+}
+
+const BEFORE_PASTE_WAIT_MS = 80
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms)
+    void promise.then(
+      (v) => (clearTimeout(timer), resolve(v)),
+      () => (clearTimeout(timer), resolve(null))
+    )
+  })
 }
 
 // Paste via clipboard + Ctrl+V, resolving as soon as the keystroke is sent so the
 // floating bar finishes immediately. Waiting for the target app, checking whether
 // the paste landed, and putting the user's clipboard back finish in the background
 // while holding the clipboard lock.
-export async function pasteText(text: string, opts: PasteOptions = {}): Promise<void> {
+export async function pasteText<T = unknown>(text: string, opts: PasteOptions<T> = {}): Promise<void> {
   const release = await acquireClipboard()
   let backup: Snapshot | null
+  let before: T | null = null
   try {
+    const beforePromise = opts.before ? opts.before().catch(() => null) : null
     backup = await snapshot()
     await writeTransientText(text)
     await sleep(30)
+    // Wait briefly so `before` always reflects the box BEFORE Ctrl+V (never after).
+    if (beforePromise) before = await withTimeout(beforePromise, BEFORE_PASTE_WAIT_MS)
     platform.pressPaste()
     opts.pressed?.()
   } catch (err) {
@@ -137,7 +156,7 @@ export async function pasteText(text: string, opts: PasteOptions = {}): Promise<
     try {
       // Give the target app time to read the clipboard before restoring it.
       await sleep(300)
-      ok = opts.landed ? await opts.landed().catch(() => null) : null
+      ok = opts.landed ? await opts.landed(before).catch(() => null) : null
       if ((await clipboard.readText().catch(() => null)) === text) {
         await restore(backup).catch((err) => console.warn('clipboard restore failed', err))
       }

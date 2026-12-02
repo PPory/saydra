@@ -462,6 +462,7 @@ body,
   width: 360px;
   padding: 8px 36px 8px 12px;
   border-radius: 8px;
+  overflow: hidden;
   background: var(--card);
   border: 1px solid var(--card-border);
   box-shadow:
@@ -477,7 +478,6 @@ body,
 .alert.inline {
   flex-direction: row;
   align-items: center;
-  overflow: hidden;
   padding: 6px 36px 6px 14px;
 }
 .alert.inline .alert-text {

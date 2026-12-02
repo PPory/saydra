@@ -30,6 +30,7 @@ interface Schema {
   translationActive: string // the one picked on the bar's 「翻译为」 chip
   muteWhileDictating: boolean
   showIdleBar: boolean // the idle handle stays on screen; off = only while dictating
+  pasteMissedAlert: boolean // show 「复制最后的转录」 when paste seems to have missed
   livePreview: boolean // show what is heard above the pill while talking (local engine only)
   whisperReference: boolean // also ask Groq Whisper to check English words (when a Groq key is set)
   autoUpdate: boolean // check GitHub releases on start and every few hours
@@ -63,6 +64,7 @@ const createStore = () => new Store<Schema>({
     translationActive: 'en',
     muteWhileDictating: true,
     showIdleBar: true,
+    pasteMissedAlert: true,
     livePreview: true,
     whisperReference: true,
     autoUpdate: true,
@@ -117,6 +119,7 @@ export function setTranslationActive(code: string): void {
 }
 export const getMuteWhileDictating = (): boolean => store().get('muteWhileDictating')
 export const getShowIdleBar = (): boolean => store().get('showIdleBar')
+export const getPasteMissedAlert = (): boolean => store().get('pasteMissedAlert')
 export const getLivePreview = (): boolean => store().get('livePreview')
 export const getWhisperReference = (): boolean => store().get('whisperReference')
 export const getAutoUpdate = (): boolean => store().get('autoUpdate')
@@ -168,6 +171,7 @@ export function getPublicSettings(): PublicSettings {
     translationLanguages: getTranslationLanguages(),
     muteWhileDictating: store().get('muteWhileDictating'),
     showIdleBar: store().get('showIdleBar'),
+    pasteMissedAlert: store().get('pasteMissedAlert'),
     livePreview: store().get('livePreview'),
     whisperReference: store().get('whisperReference'),
     autoUpdate: store().get('autoUpdate')
@@ -208,6 +212,7 @@ export function saveSettings(input: SettingsInput): void {
   if (input.launchAtLogin !== undefined) setLaunchAtLogin(input.launchAtLogin)
   if (input.muteWhileDictating !== undefined) store().set('muteWhileDictating', input.muteWhileDictating)
   if (input.showIdleBar !== undefined) store().set('showIdleBar', input.showIdleBar)
+  if (input.pasteMissedAlert !== undefined) store().set('pasteMissedAlert', input.pasteMissedAlert)
   if (input.livePreview !== undefined) store().set('livePreview', input.livePreview)
   if (input.whisperReference !== undefined) store().set('whisperReference', input.whisperReference)
   if (input.autoUpdate !== undefined) store().set('autoUpdate', input.autoUpdate)

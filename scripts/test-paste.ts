@@ -17,8 +17,19 @@ const cases: [string, FocusInfo | null, FocusInfo | null, boolean | null][] = [
   ['focus moved to another app', box('a'), box('a', { pid: 200 }), null],
   ['helper unavailable', null, box('a'), null],
   ['long document past the read cap', box('x'.repeat(20000)), box('x'.repeat(20000), { before: `……前文${said}` }), true],
+  ['long document past cap without caret context (ValuePattern)', box('x'.repeat(20000)), box('x'.repeat(20000)), null],
+  ['long document past cap with non-matching caret context', box('x'.repeat(20000)), box('x'.repeat(20000), { before: '别的文字' }), false],
   ['same text pasted with different spacing', box('x'), box('x', { before: `前文 ${said.slice(0, 5)}\r\n${said.slice(5)}` }), true],
-  ['box became unreadable after paste', box('a'), { pid: 100, type: 'Edit' }, null]
+  ['rich editor caret context with zero-width chars', box('x'), box('x', { before: `前文\u200B${said.slice(0, 6)}\u200B${said.slice(6)}` }), true],
+  ['box became unreadable after paste', box('a'), { pid: 100, type: 'Edit' }, null],
+  ['empty box stayed empty (canvas/hidden textarea or fast Enter)', box(''), box(''), null],
+  ['empty Document stayed empty', box('', { type: 'Document' }), box('', { type: 'Document' }), null],
+  ['empty non-text control still counts as missed', { pid: 7, type: 'ListItem', text: '' }, { pid: 7, type: 'ListItem', text: '' }, false],
+  ['spreadsheet cell (DataItem) with unreadable text', { pid: 8, type: 'DataItem' }, { pid: 8, type: 'DataItem' }, null],
+  ['spreadsheet cell (DataItem) took the paste', { pid: 8, type: 'DataItem', text: '旧值' }, { pid: 8, type: 'DataItem', text: said }, true],
+  ['replacing identical selected text', box(`你好${said}`, { selection: said }), box(`你好${said}`), true],
+  ['focus moved to another control in same app', box('原文', { type: 'Edit' }), box('原文', { type: 'Document' }), null],
+  ['control class changed after paste', box('原文', { cls: 'input empty' }), box('原文', { cls: 'input' }), null]
 ]
 
 let failed = 0
@@ -32,6 +43,7 @@ for (const [name, before, after, expected] of cases) {
   const got = pasteLanded(before, after, said)
   check(name, got === expected, `expected ${expected}, got ${got}`)
 }
+check('whitespace-only text is uncertain', pasteLanded(box('a'), box('a'), '   \n') === null)
 
 // Clipboard restore planning
 const skip = planClipboardRestore(null)

@@ -104,6 +104,7 @@ export interface PublicSettings {
   translationLanguages: string[]
   muteWhileDictating: boolean
   showIdleBar: boolean
+  pasteMissedAlert: boolean
   livePreview: boolean
   whisperReference: boolean
   autoUpdate: boolean
@@ -129,6 +130,7 @@ export interface SettingsInput {
   translationLanguages?: string[]
   muteWhileDictating?: boolean
   showIdleBar?: boolean
+  pasteMissedAlert?: boolean
   livePreview?: boolean
   whisperReference?: boolean
   autoUpdate?: boolean

@@ -107,6 +107,9 @@ function GeneralPage({ s, save }: { s: PublicSettings; save: Save }) {
         <Row title="常驻浮条" description="在屏幕底部常驻语音浮条，点一下即可开始说话。关闭后只在说话时出现。">
           <Switch label="常驻浮条" checked={s.showIdleBar} onChange={(v) => save({ showIdleBar: v })} />
         </Row>
+        <Row title="粘贴失败提示" description="没粘贴进输入框时弹出复制卡片，10 秒后自动消失。">
+          <Switch label="粘贴失败提示" checked={s.pasteMissedAlert} onChange={(v) => save({ pasteMissedAlert: v })} />
+        </Row>
         <Row
           title="自动检查更新"
           description={IS_MAC ? '有新版本时在「关于」里提醒你去下载。' : '有新版本时在后台下载好，重启 Saydra 即可更新。'}
