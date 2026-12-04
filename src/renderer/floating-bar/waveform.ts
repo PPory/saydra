@@ -3,7 +3,7 @@
 
 const UPDATE_MS = 50
 const DIFFUSION_MS = 80
-const VOCAL_BINS = [14, 140] // ~330 Hz – 3.3 kHz at 48 kHz / FFT 2048
+const VOCAL_HZ = [330, 3300] as const // speech band, mapped to bins for any sample rate / FFT size
 const AVG_FRAMES = 3
 export const MIN_H = 2
 export const MAX_H = 24 // Windows
@@ -24,6 +24,8 @@ export function createWaveform(count: number, onChange: (heights: number[]) => v
   let bars: Bar[] = Array.from({ length: count }, () => ({ h: MIN_H, age: 0, live: false }))
   let analyser: AnalyserNode | null = null
   let bins = new Uint8Array(0)
+  let vocalLo = 14
+  let vocalHi = 140
   const recent: number[] = []
   let floor = 0
   let smoothed = 3
@@ -45,7 +47,7 @@ export function createWaveform(count: number, onChange: (heights: number[]) => v
   // Loudness of the voice band -> target bar height, with an adaptive noise floor.
   function measure(): number {
     analyser!.getByteFrequencyData(bins)
-    const [lo, hi] = [VOCAL_BINS[0], Math.min(VOCAL_BINS[1], bins.length - 1)]
+    const [lo, hi] = [vocalLo, Math.min(vocalHi, bins.length - 1)]
     let sum = 0
     for (let i = lo; i <= hi; i++) sum += bins[i]
     recent.push(sum / (hi - lo + 1))
@@ -129,6 +131,12 @@ export function createWaveform(count: number, onChange: (heights: number[]) => v
     attach(node: AnalyserNode | null) {
       analyser = node
       bins = new Uint8Array(node?.frequencyBinCount ?? 0)
+      if (node && bins.length) {
+        const sr = node.context.sampleRate
+        const fft = node.fftSize
+        vocalLo = Math.max(1, Math.round((VOCAL_HZ[0] * fft) / sr))
+        vocalHi = Math.min(bins.length - 1, Math.max(vocalLo, Math.round((VOCAL_HZ[1] * fft) / sr)))
+      }
       floor = 0
       recent.length = 0
       if (node && !raf) frame()

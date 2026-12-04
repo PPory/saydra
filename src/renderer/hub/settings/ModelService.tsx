@@ -34,74 +34,101 @@ export function useSettingsState(): [PublicSettings | null, Save] {
   return [s, save]
 }
 
-// The custom service's model names, fetched with the saved key whenever the
-// address is known, so the picker is filled without pressing 「测试」 first.
+// A custom service's model names, fetched with its saved key whenever the address
+// is known, so the picker is filled without pressing 「测试」 first.
 // null until known; [] when the service offers no list.
-function useModelList(baseUrl: string, hasKey: boolean): [string[] | null, (m: string[] | null) => void] {
+export function useModelList(
+  baseUrl: string,
+  hasKey: boolean,
+  serviceId?: string
+): [string[] | null, (m: string[] | null) => void] {
   const [models, setModels] = useState<string[] | null>(null)
   useEffect(() => {
     setModels(null)
     if (!baseUrl || !hasKey) return
     let live = true
-    void window.rea.testCustom(baseUrl).then((r) => live && r.ok && r.models && setModels(r.models))
+    void window.rea.testCustom(baseUrl, undefined, serviceId).then((r) => live && r.ok && r.models && setModels(r.models))
     return () => {
       live = false
     }
-  }, [baseUrl, hasKey])
+  }, [baseUrl, hasKey, serviceId])
   return [models, setModels]
 }
 
-// The OpenAI-compatible service: one picked from the list (its address and where to
-// get a key are known), or 「其他」 with an address typed in. Once the key is saved,
-// a fitting model is chosen by itself; `onModelPicked` runs after that.
+// Used by the first-run Welcome guide: pick a preset or custom URL without ever
+// wiping previously saved services when switching the dropdown.
 export function useCustomService(s: PublicSettings | null, save: Save, onModelPicked?: () => void) {
-  const savedUrl = s?.customBaseUrl ?? ''
+  const services = s?.customServices ?? []
   const [id, setId] = useState('')
   const [url, setUrl] = useState('') // typed address, for 「其他」
+
   useEffect(() => {
-    if (savedUrl) {
-      setId(serviceOf(savedUrl)?.id ?? OTHER_SERVICE)
-      setUrl(savedUrl)
-    } else if (!id && s) setId(AI_SERVICES[0].id)
-  }, [savedUrl, Boolean(s)])
+    if (!s || id) return
+    const first = services[0]
+    if (first?.baseUrl) {
+      setId(serviceOf(first.baseUrl)?.id ?? OTHER_SERVICE)
+      setUrl(first.baseUrl)
+    } else {
+      setId(AI_SERVICES[0].id)
+    }
+  }, [Boolean(s)])
+
   const service: AiService | null = AI_SERVICES.find((x) => x.id === id) ?? null
-  const [models, setModels] = useModelList(savedUrl, Boolean(s?.hasCustomKey))
+  const baseUrl = service ? service.baseUrl : url.trim()
+  const matched =
+    services.find((c) => (service ? serviceOf(c.baseUrl)?.id === service.id : baseUrl && c.baseUrl === baseUrl)) ?? null
+  const [models, setModels] = useModelList(matched?.baseUrl ?? '', Boolean(matched?.hasKey), matched?.id)
 
   useEffect(() => {
-    if (!s || s.customModel || !s.hasCustomKey || !models) return
-    const m = pickModel(serviceOf(savedUrl), models)
-    if (m) void save({ customModel: m }).then(onModelPicked)
-  }, [models, s?.customModel, s?.hasCustomKey])
+    if (!matched || matched.model || !matched.hasKey || !models) return
+    const m = pickModel(serviceOf(matched.baseUrl), models)
+    if (m) void save({ upsertCustomService: { id: matched.id, model: m } }).then(onModelPicked)
+  }, [models, matched?.id, matched?.model, matched?.hasKey])
 
-  // Another service: the saved key and model belong to the old one.
+  // Switch the form selection locally without clearing any previously saved service.
   const choose = (next: string) => {
     setId(next)
-    if (!savedUrl && !s?.hasCustomKey) return
-    setUrl('')
+    const preset = AI_SERVICES.find((x) => x.id === next)
+    const existing = preset ? services.find((c) => serviceOf(c.baseUrl)?.id === preset.id) : null
+    setUrl(preset ? preset.baseUrl : existing?.baseUrl ?? '')
     setModels(null)
-    void save({ customBaseUrl: AI_SERVICES.find((x) => x.id === next)?.baseUrl ?? '', customApiKey: '', customModel: '' })
   }
 
   return {
     id,
     service,
+    matched,
     choose,
-    // The address to test and save with the key.
-    baseUrl: service ? service.baseUrl : url.trim(),
+    baseUrl,
     url,
     setUrl,
-    saveUrl: () => url.trim() !== savedUrl && save({ customBaseUrl: url }, '服务地址已保存'),
+    saveUrl: () => {
+      const clean = url.trim()
+      if (clean && matched && clean !== matched.baseUrl)
+        void save({ upsertCustomService: { id: matched.id, baseUrl: clean } }, '服务地址已保存')
+    },
     models: models ?? [],
     setModels,
-    ready: Boolean(s?.customBaseUrl && s.hasCustomKey && s.customModel)
+    ready: Boolean(matched?.baseUrl && matched.hasKey && matched.model)
   }
 }
 
-export function ServiceSelect({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+export function ServiceSelect({
+  value,
+  addedIds = [],
+  onChange
+}: {
+  value: string
+  addedIds?: string[]
+  onChange: (id: string) => void
+}) {
   return (
     <select class="field select" value={value} onChange={(e) => onChange(e.currentTarget.value)}>
       {AI_SERVICES.map((x) => (
-        <option value={x.id}>{x.label}</option>
+        <option value={x.id}>
+          {x.label}
+          {addedIds.includes(x.id) ? '（已添加）' : ''}
+        </option>
       ))}
       <option value={OTHER_SERVICE}>其他（手动填写接口地址）</option>
     </select>
@@ -114,6 +141,7 @@ const sourceLabel = (src: KeySource) => (src === 'settings' ? '已保存' : src 
 export function KeyField({
   placeholder,
   source,
+  stateLabel,
   saved,
   test,
   onSaved,
@@ -121,6 +149,7 @@ export function KeyField({
 }: {
   placeholder: string
   source: KeySource
+  stateLabel?: string
   saved: boolean
   test: (key: string) => Promise<{ ok: boolean; message: string; models?: string[] }>
   onSaved: (key: string, models?: string[]) => Promise<void>
@@ -161,7 +190,7 @@ export function KeyField({
           autocomplete="off"
           spellcheck={false}
           value={value}
-          placeholder={saved ? '已保存，留空则保持不变' : placeholder}
+          placeholder={saved ? '已保存，留空不变' : placeholder}
           onInput={(e) => setValue(e.currentTarget.value)}
           onKeyDown={(e) => e.key === 'Enter' && !busy && void run()}
         />
@@ -171,7 +200,9 @@ export function KeyField({
       </div>
       <p class={`key-status ${status ? (status.ok ? 'ok' : 'err') : ''}`}>
         <span>
-          {status?.message ?? <span class={`key-state${source !== 'none' ? ' on' : ''}`}>{sourceLabel(source)}</span>}
+          {status?.message ?? (
+            <span class={`key-state${source !== 'none' || saved ? ' on' : ''}`}>{stateLabel ?? sourceLabel(source)}</span>
+          )}
         </span>
         {source === 'settings' && onClear && (
           <>
@@ -258,14 +289,24 @@ export function ModelPicker({
 }
 
 // 「试一下」: one real refine with this service, so the user sees it works and keeps their words.
-export function TryRefine({ provider, disabled, auto }: { provider: RefineProvider; disabled?: boolean; auto?: unknown }) {
+export function TryRefine({
+  provider,
+  serviceId,
+  disabled,
+  auto
+}: {
+  provider: RefineProvider
+  serviceId?: string
+  disabled?: boolean
+  auto?: unknown
+}) {
   const [res, setRes] = useState<TryRefineResult | null>(null)
   const [busy, setBusy] = useState(false)
   const run = async () => {
     setBusy(true)
     setRes(null)
     try {
-      setRes(await window.rea.tryRefine(provider))
+      setRes(await window.rea.tryRefine(provider, serviceId))
     } finally {
       setBusy(false)
     }

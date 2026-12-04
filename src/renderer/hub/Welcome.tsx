@@ -152,30 +152,33 @@ export function Welcome({ onClose }: { onClose: () => void }) {
           <label class="welcome-label">API key</label>
           <KeyField
             placeholder="粘贴你的 API key"
-            source={s.customKeySource}
-            saved={s.hasCustomKey}
+            source={custom.matched?.keySource ?? 'none'}
+            stateLabel={custom.matched?.reusesBailianKey ? '已复用语音识别的百炼 key' : undefined}
+            saved={Boolean(custom.matched?.hasKey)}
             test={async (k) => {
-              const res = await window.rea.testCustom(custom.baseUrl, k)
+              const res = await window.rea.testCustom(custom.baseUrl, k, custom.matched?.id)
               if (res.models) custom.setModels(res.models)
               return res
             }}
-            onSaved={(k) => save({ customApiKey: k, customBaseUrl: custom.baseUrl, refineProvider: 'custom' })}
+            onSaved={(k) =>
+              save({ upsertCustomService: { id: custom.matched?.id, baseUrl: custom.baseUrl, apiKey: k, activate: true } })
+            }
           />
-          {s.hasCustomKey && (
+          {custom.matched?.hasKey && (
             <>
               <label class="welcome-label">模型</label>
               <ModelPicker
                 wide
-                value={s.customModel}
+                value={custom.matched.model}
                 models={custom.models}
-                onChange={(m) => save({ customModel: m }).then(saved)}
+                onChange={(m) => save({ upsertCustomService: { id: custom.matched!.id, model: m, activate: true } }).then(saved)}
               />
               <p class="welcome-hint">
-                {s.customModel ? '已经选好，一般不用改。' : '选一个对话模型即可。'}名字带 reasoner、thinking 的推理模型会明显变慢。
+                {custom.matched.model ? '已经选好，一般不用改。' : '选一个对话模型即可。'}名字带 reasoner、thinking 的推理模型会明显变慢。
               </p>
             </>
           )}
-          <TryRefine provider="custom" disabled={!ready} auto={savedTick} />
+          <TryRefine provider="custom" serviceId={custom.matched?.id} disabled={!ready} auto={savedTick} />
         </>
       )}
 

@@ -54,21 +54,29 @@ export function pasteLanded(
   return false
 }
 
-// OLE's bookkeeping for the copy we replaced: it points at a data object that is gone,
-// and makes OLE readers list only the original formats (not our transient marks).
-const STALE_CLIPBOARD_FORMAT = /format="(DataObject|Ole Private Data)"/
+// OLE bookkeeping and heavy COM embedding formats:
+// - DataObject / Ole Private Data point at a dead data object once replaced, and make OLE
+//   readers ignore our transient marks.
+// - Embed Source / Embedded Object / Object Descriptor / Link Source* / OwnerLink / ObjectLink
+//   trigger slow synchronous COM rendering in Office/Excel/Word (up to 1–2 s stalls), while
+//   text/plain, text/html, Rich Text Format, image/png and file-drop formats already carry
+//   the user-visible clipboard payload.
+const SKIP_CLIPBOARD_FORMAT =
+  /format="(DataObject|Ole Private Data|Embed Source|Embedded Object|Object Descriptor|Link Source|Link Source Descriptor|OwnerLink|ObjectLink)"/i
+
+export const shouldSkipClipboardFormat = (type: string): boolean => SKIP_CLIPBOARD_FORMAT.test(type)
 
 export type RestorePlan<T> = { kind: 'skip' } | { kind: 'clear' } | { kind: 'write'; entries: Array<Record<string, T>> }
 
 // Decide how to restore a clipboard snapshot:
 // - null: snapshotting failed, so never clear or overwrite blindly
 // - []: the clipboard was genuinely empty before us, so clear our temporary text
-// - non-empty: strip stale OLE bookkeeping formats; if nothing usable remains, skip
+// - non-empty: strip stale/unsafe OLE formats; if nothing usable remains, skip
 export function planClipboardRestore<T>(snap: Array<Record<string, T>> | null): RestorePlan<T> {
   if (snap === null) return { kind: 'skip' }
   if (!snap.length) return { kind: 'clear' }
   const entries = snap
-    .map((e) => Object.fromEntries(Object.entries(e).filter(([type]) => !STALE_CLIPBOARD_FORMAT.test(type))))
+    .map((e) => Object.fromEntries(Object.entries(e).filter(([type]) => !shouldSkipClipboardFormat(type))))
     .filter((e) => Object.keys(e).length)
   return entries.length ? { kind: 'write', entries } : { kind: 'skip' }
 }

@@ -1474,11 +1474,12 @@ input[type='checkbox'] {
   align-items: center;
   gap: 6px;
   margin-left: 8px;
+  font-size: 12px;
   color: var(--text-3);
 }
 .inline-subcard {
   margin: 4px 0 8px;
-  padding: 2px 14px;
+  padding: 2px 16px;
   border: 1px solid var(--border-thick);
   border-radius: 10px;
   background: var(--fill-thin);
@@ -1486,15 +1487,20 @@ input[type='checkbox'] {
 .inline-subcard .set-row {
   padding: 10px 0;
 }
+.inline-subcard .set-row + .set-row {
+  border-top: 1px solid var(--border-thin);
+}
 .inline-subcard .set-row-desc {
   font-size: 12px;
   line-height: 18px;
 }
-.inline-subcard .key-row .field {
-  width: 210px;
-}
 .models-page {
+  --ctrl-w: 304px;
+  --card-inset: 17px; /* 16px card padding + 1px card border */
   gap: 28px;
+}
+.models-page .asr-engine-select {
+  width: calc(var(--ctrl-w) + var(--card-inset));
 }
 .provider-list {
   display: flex;
@@ -1629,16 +1635,71 @@ input[type='checkbox'] {
   font-size: 12px;
   line-height: 18px;
 }
-.provider-body .key-row .field {
-  width: 210px;
-}
+.inline-subcard .key-field,
+.inline-subcard .field.select,
+.inline-subcard .field.wide,
+.inline-subcard .model-picker,
+.provider-body .key-field,
 .provider-body .field.select,
 .provider-body .field.wide,
 .provider-body .model-picker {
-  width: 240px;
+  width: var(--ctrl-w);
+}
+.inline-subcard .key-row,
+.provider-body .key-row {
+  width: 100%;
+}
+.inline-subcard .key-row .field,
+.provider-body .key-row .field {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.inline-subcard .key-row .btn,
+.provider-body .key-row .btn {
+  flex-shrink: 0;
+}
+.inline-subcard .key-status,
+.provider-body .key-status {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  text-align: right;
+}
+.provider-body .try-refine {
+  width: var(--ctrl-w);
+  max-width: var(--ctrl-w);
 }
 .provider-body .try-result {
-  width: 340px;
+  width: 100%;
+}
+.provider-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--border-thin);
+  font-size: 12px;
+}
+.add-provider-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 11px 14px;
+  border: 1px dashed var(--border-thick-hover);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+.add-provider-btn:hover {
+  background: var(--fill-thin);
+  border-color: var(--text-3);
+  color: var(--text-1);
 }
 .notes-wrap {
   padding-top: 10px;

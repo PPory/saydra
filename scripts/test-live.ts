@@ -1,7 +1,8 @@
 // Offline checks for the live preview: when a sentence settles, what the preview
 // shows while audio streams in, and how that text is laid out on the card.
 // Usage: npm run test:live
-import { createLivePreview, GAP_MS, LIVE_RATE as RATE, sentenceEnd } from '../src/main/asr/live'
+import { BACKGROUND_GAP_MS, createLivePreview, GAP_MS, LIVE_RATE as RATE, sentenceEnd } from '../src/main/asr/live'
+import { joinPieces } from '../src/main/asr/chunk'
 import { chat, createTargetCooldown, setFetch, type ChatTarget } from '../src/main/llm'
 import { acceptTidy, displayText, joinLive, revealStep } from '../src/shared/live-text'
 
@@ -55,8 +56,12 @@ async function fakeTranscribe(samples: Float32Array): Promise<string> {
   return '字'.repeat(Math.round(voiced / 10))
 }
 
-async function stream(audio: Float32Array, onText: (t: string) => void, reads: (s: Float32Array) => void) {
-  const live = createLivePreview(async (s) => (reads(s), fakeTranscribe(s)), (done, tail) => onText(done.join('') + tail))
+async function stream(
+  audio: Float32Array,
+  onText: (done: string[], tail: string) => void,
+  reads: (s: Float32Array) => void
+) {
+  const live = createLivePreview(async (s) => (reads(s), fakeTranscribe(s)), onText)
   const chunk = RATE / 5 // 200 ms, like the recorder; fed 4x faster than real time
   for (let at = 0; at < audio.length; at += chunk) {
     live.push(audio.subarray(at, at + chunk))
@@ -68,13 +73,23 @@ async function stream(audio: Float32Array, onText: (t: string) => void, reads: (
 }
 
 void (async () => {
-  const texts: string[] = []
+  const events: { state: string; text: string }[] = []
   let longest = 0
   // 4 s, pause, 5 s, pause, 3 s: 12 characters in all
   const speech = concat(voice(4), quiet(0.6), voice(5), quiet(0.6), voice(3))
-  const stats = await stream(speech, (t) => texts.push(t), (s) => (longest = Math.max(longest, s.length / RATE)))
+  const stats = await stream(
+    speech,
+    (done, tail) => events.push({ state: `${done.join('|')}::${tail}`, text: done.join('') + tail }),
+    (s) => (longest = Math.max(longest, s.length / RATE))
+  )
+  const texts = events.map((e) => e.text)
   const last = texts.at(-1) ?? ''
-  check('preview grows as the user talks', texts.length >= 3 && texts.every((t, i) => i === 0 || t !== texts[i - 1]), texts.join(' | '))
+  check(
+    'preview grows as the user talks',
+    events.length >= 3 &&
+      events.every((e, i) => i === 0 || (e.state !== events[i - 1].state && e.text.length >= events[i - 1].text.length)),
+    texts.join(' | ')
+  )
   check('preview ends with everything said', last.length === 12, `${last.length} chars: ${texts.join(' | ')}`)
   check('settled sentences are not read again', longest < 6.5, `longest read ${longest.toFixed(1)} s`)
   check('reads are counted', stats.runs >= 3 && stats.maxMs > 0, JSON.stringify(stats))
@@ -106,6 +121,64 @@ void (async () => {
   }
   await long.stop()
   check('long dictations keep reading', long.stats().runs >= 40, JSON.stringify(long.stats()))
+  check(
+    'settledSamples stays accurate across buffer compaction',
+    long.settledResult().valid && long.settledResult().settled.length >= 35 && long.settledResult().settledSamples > 150 * RATE,
+    JSON.stringify({ n: long.settledResult().settled.length, sec: long.settledResult().settledSamples / RATE })
+  )
+
+  // Incremental finalization: settled chunks + remaining tail match the entire utterance
+  const incAudio = concat(voice(4), quiet(0.6), voice(5), quiet(0.6), voice(3))
+  const incLive = createLivePreview(fakeTranscribe, () => {})
+  const chunk = RATE / 10 // 100 ms blocks, matching pcm-tap.worklet
+  for (let at = 0; at < incAudio.length; at += chunk) {
+    incLive.push(incAudio.subarray(at, at + chunk))
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  await new Promise((r) => setTimeout(r, GAP_MS * 3))
+  await incLive.stop()
+  const incRes = incLive.settledResult()
+  const incTail = incRes.settledSamples < incAudio.length ? await fakeTranscribe(incAudio.subarray(incRes.settledSamples)) : ''
+  const incFull = joinPieces([...incRes.settled, incTail])
+  check(
+    'incremental settled + remaining tail reproduces full transcript',
+    incRes.valid && incRes.settled.length >= 2 && incRes.settledSamples > 9 * RATE && incFull.length === 12,
+    `settled=${incRes.settled.length} offset=${(incRes.settledSamples / RATE).toFixed(2)}s full=${incFull.length}`
+  )
+
+  // Background chunking mode (preview=false): quiet until >=12 s pause, never emits UI text
+  let bgShown = 0
+  const bgAudio = concat(voice(13), quiet(0.6), voice(3))
+  const bgLive = createLivePreview(fakeTranscribe, () => bgShown++, { preview: false })
+  bgLive.push(bgAudio)
+  await new Promise((r) => setTimeout(r, BACKGROUND_GAP_MS + 150))
+  await bgLive.stop()
+  const bgRes = bgLive.settledResult()
+  const bgTail = await fakeTranscribe(bgAudio.subarray(bgRes.settledSamples))
+  check(
+    'background chunking settles 13 s chunk silently and leaves only 3 s tail',
+    bgShown === 0 &&
+      bgRes.valid &&
+      bgRes.settled.length === 1 &&
+      Math.abs(bgRes.settledSamples / RATE - 13.3) < 0.2 &&
+      bgLive.stats().runs === 1 &&
+      joinPieces([...bgRes.settled, bgTail]).length === 16,
+    JSON.stringify({ bgShown, runs: bgLive.stats().runs, offsetSec: bgRes.settledSamples / RATE, bgRes, tailLen: bgTail.length })
+  )
+
+  // Any read failure marks settledResult invalid so caller falls back to full transcription
+  let failOnce = true
+  const errLive = createLivePreview(async () => {
+    if (failOnce) {
+      failOnce = false
+      throw new Error('simulated decode error')
+    }
+    return '字'
+  }, () => {})
+  errLive.push(concat(voice(4), quiet(0.6)))
+  await new Promise((r) => setTimeout(r, GAP_MS + 100))
+  await errLive.stop()
+  check('read error invalidates incremental state for safe fallback', errLive.settledResult().valid === false)
 
   // --- the card --------------------------------------------------------------
   const raw = displayText(['效果还是可以的', '我觉得'], [], '结构太固定')

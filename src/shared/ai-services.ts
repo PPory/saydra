@@ -30,7 +30,7 @@ export const AI_SERVICES: AiService[] = [
     label: '通义千问（阿里云百炼）',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     keysUrl: 'https://bailian.console.aliyun.com/?tab=model#/api-key',
-    prefer: ['qwen-flash', 'qwen-plus', 'qwen-turbo'],
+    prefer: [/^qwen3\.\d+-flash$/, 'qwen-flash', 'qwen-plus', 'qwen-turbo'],
     fallback: 'qwen-plus'
   },
   {
@@ -85,6 +85,41 @@ const hostOf = (url: string): string => {
 export function serviceOf(baseUrl: string): AiService | null {
   const host = hostOf(baseUrl)
   return (host && AI_SERVICES.find((s) => hostOf(s.baseUrl) === host)) || null
+}
+
+// Clean a saved OpenAI-compatible base URL; known services always use https.
+export function normalizeBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  if (!trimmed) return ''
+  return serviceOf(trimmed) ? trimmed.replace(/^http:/i, 'https:') : trimmed
+}
+
+// Human-readable title for a custom service card (preset name, or hostname).
+export function customServiceTitle(baseUrl: string): string {
+  const known = serviceOf(baseUrl)
+  if (known) return known.name
+  const host = hostOf(baseUrl)
+  return host || '其他 AI 服务'
+}
+
+// Stable unique identifier for a saved custom service. Known presets use their preset id
+// (preventing duplicate cards); custom endpoints use hostname (with suffix if duplicated).
+export function serviceIdForUrl(baseUrl: string, existingIds: string[] = []): string {
+  const known = serviceOf(baseUrl)
+  if (known) return known.id
+  const base = hostOf(baseUrl).toLowerCase() || 'custom'
+  if (!existingIds.includes(base)) return base
+  for (let i = 2; ; i++) {
+    const candidate = `${base}-${i}`
+    if (!existingIds.includes(candidate)) return candidate
+  }
+}
+
+// Order available refine service ids with the active primary first, then backups in order.
+export function orderRefineIds(activeId: string, availableIds: string[]): string[] {
+  const unique = [...new Set(availableIds.filter(Boolean))]
+  if (!activeId || !unique.includes(activeId)) return unique
+  return [activeId, ...unique.filter((id) => id !== activeId)]
 }
 
 // The model to choose by itself: the best preferred one the service offers, the only

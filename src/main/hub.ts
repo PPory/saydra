@@ -10,7 +10,7 @@ import { toItem } from './db'
 import { bundledNotes } from './bundled-notes'
 import { formatDiagnostics } from './diagnostics'
 import { refineTargets } from './providers'
-import { getApiKey, getAsrEngine, getWhisperReference } from './settings'
+import { getApiKey, getAsrEngine, getBailianModel, getWhisperReference } from './settings'
 import type { ShortcutCapture } from './shortcut-capture'
 import { deleteFiles, getDb } from './store'
 import { getHub, showAnswerCard } from './windows'
@@ -29,6 +29,7 @@ const WORD_ERRORS = {
 
 const ASR_NAMES: Record<AsrEngine, string> = {
   local: '本地 SenseVoice',
+  bailian: '阿里云百炼实时识别',
   siliconflow: '硅基流动 SenseVoice',
   groq: 'Groq Whisper'
 }
@@ -50,8 +51,8 @@ export async function diagnostics(): Promise<string> {
     `CPU：${cpu[0]?.model.trim() ?? '?'} ×${cpu.length} · 内存 ${gb(totalmem())}（空闲 ${gb(freemem())}）· Saydra 占用 ${Math.round(appMb)} MB`,
     `网络：连 Groq 走 ${proxy}`,
     // A load error may name a file under the user's home folder: leave the path out.
-    `识别：${ASR_NAMES[engine]}${failed ? `（本地模型加载失败：${failed.message.replace(/[A-Za-z]:\\\S*|\/Users\/\S*/g, '<路径>')}）` : ''}` +
-      (engine !== 'groq' && getApiKey() && getWhisperReference() ? ' · 已开启 Groq Whisper 校对英文' : ''),
+    `识别：${ASR_NAMES[engine]}${engine === 'bailian' ? ` (${getBailianModel()})` : ''}${failed ? `（本地模型加载失败：${failed.message.replace(/[A-Za-z]:\\\S*|\/Users\/\S*/g, '<路径>')}）` : ''}` +
+      ((engine === 'local' || engine === 'siliconflow') && getApiKey() && getWhisperReference() ? ' · 已开启 Groq Whisper 校对英文' : ''),
     `润色：${refine.length ? refine.join(' → 备用 ') : '未配置'}`
   ]
   return formatDiagnostics({ about, perfLog: await read('perf.log'), barLog: await read('bar.log') })
@@ -66,7 +67,11 @@ function parseWordList(text: string): string[] {
     .filter(Boolean)
 }
 
-export function registerHubIpc(deps: { retry: (id: string) => Promise<string | null>; capture: ShortcutCapture }): void {
+export function registerHubIpc(deps: {
+  retry: (id: string) => Promise<string | null>
+  capture: ShortcutCapture
+  onDictionaryChanged?: () => void
+}): void {
   const db = getDb
 
   ipcMain.handle(HUB.stats, () => db().stats())
@@ -103,17 +108,20 @@ export function registerHubIpc(deps: { retry: (id: string) => Promise<string | n
     const res = db().addWord(term, 'manual', Date.now(), heardAs)
     if (res !== 'added') return { ok: false, message: WORD_ERRORS[res] }
     notifyHub('dictionary')
+    deps.onDictionaryChanged?.()
     return { ok: true, message: `'${term.trim()}' 添加成功` }
   })
   ipcMain.handle(HUB.dictUpdate, (_e, id: number, term: string, heardAs: string[] = []) => {
     const res = db().updateWord(id, term, heardAs)
     if (res !== 'ok') return { ok: false, message: WORD_ERRORS[res] }
     notifyHub('dictionary')
+    deps.onDictionaryChanged?.()
     return { ok: true, message: `已更新 '${term.trim()}'` }
   })
   ipcMain.handle(HUB.dictDelete, (_e, ids: number[]) => {
     const n = db().deleteWords(ids)
     notifyHub('dictionary')
+    deps.onDictionaryChanged?.()
     return n
   })
   ipcMain.handle(HUB.dictImport, async () => {
@@ -127,6 +135,7 @@ export function registerHubIpc(deps: { retry: (id: string) => Promise<string | n
     if (!words.length) return { ok: false, message: '文件里没有找到词。请使用一列的 CSV 文件，每行一个词。' }
     const added = db().addWords(words, 'manual')
     notifyHub('dictionary')
+    deps.onDictionaryChanged?.()
     const skipped = words.length - added
     return { ok: true, message: `${added} 个词已添加${skipped ? `，${skipped} 个已存在` : ''}` }
   })

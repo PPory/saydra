@@ -125,6 +125,19 @@ export async function runHubShots(db: Db, dir: string): Promise<void> {
         // The whole window, with the buttons Windows draws: dimmed like the page under the modal.
         await writeFile(join(dir, `${theme}-settings-window.png`), await shootWindow(win))
       }
+      if (route === 'models') {
+        // Also capture the Bailian real-time ASR subcard alongside the expanded provider card.
+        await win.webContents.executeJavaScript(`(() => {
+          const sel = document.querySelector('.asr-engine-select')
+          if (!sel) return
+          sel.value = 'bailian'
+          sel.dispatchEvent(new Event('change', { bubbles: true }))
+        })()`)
+        await wait(200)
+        nativeTheme.themeSource = theme // saveSettings reapplies appearance ('system')
+        await wait(300)
+        await writeFile(join(dir, `${theme}-models-bailian.png`), (await win.webContents.capturePage()).toPNG())
+      }
       if (route === 'settings' || route === 'models') {
         // These pages are taller than the modal: also shoot their bottom half.
         await win.webContents.executeJavaScript(`(() => {
@@ -134,6 +147,17 @@ export async function runHubShots(db: Db, dir: string): Promise<void> {
         await wait(300)
         const rest = await win.webContents.capturePage()
         await writeFile(join(dir, `${theme}-${route}-bottom.png`), rest.toPNG())
+      }
+      if (route === 'models') {
+        await win.webContents.executeJavaScript(`(() => {
+          const sel = document.querySelector('.asr-engine-select')
+          if (!sel) return
+          sel.value = 'local'
+          sel.dispatchEvent(new Event('change', { bubbles: true }))
+        })()`)
+        await wait(200)
+        nativeTheme.themeSource = theme
+        await wait(200)
       }
       if (route === 'settings' || route === 'models' || route === 'about' || route === 'welcome') win.webContents.send('hub:navigate', 'home')
     }

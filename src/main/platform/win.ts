@@ -21,6 +21,7 @@ function ctrlTap(key: 'C' | 'V'): void {
 const GWL_EXSTYLE = -20
 const WS_EX_TRANSPARENT = 0x20 // what setIgnoreMouseEvents(true) sets
 let getWindowLong: ((hwnd: number, index: number) => number | bigint) | undefined
+let getClipboardSeq: (() => number) | undefined
 
 const hwndOf = (handle: Buffer) => Number(handle.readBigUInt64LE(0))
 
@@ -72,5 +73,13 @@ export const win: Platform = {
     const exStyle = Number(getWindowLong!(hwndOf(handle), GWL_EXSTYLE))
     return (exStyle & WS_EX_TRANSPARENT) !== 0
   },
-  clickWithoutFocus
+  clickWithoutFocus,
+  clipboardSeq() {
+    try {
+      getClipboardSeq ??= require('koffi').load('user32.dll').func('uint32_t __stdcall GetClipboardSequenceNumber()')
+      return Number(getClipboardSeq!())
+    } catch {
+      return null
+    }
+  }
 }

@@ -6,8 +6,8 @@ import { acceptTidy } from '../shared/live-text'
 import { groqEndpoint } from './groq'
 import { ApiError, chat, createTargetCooldown, type ChatTarget } from './llm'
 import { LIVE_TIDY_PROMPT } from './prompts'
-import { customEndpoint } from './providers'
-import { getApiKey, getCustomModel } from './settings'
+import { refineTargets } from './providers'
+import { getApiKey } from './settings'
 import { isFillerOnly } from './text-tidy'
 
 // Groq's free limits are per model: this one does not eat into the refine model's.
@@ -21,14 +21,14 @@ export function resetLiveTidyCooldown(): void {
   cooldown.clear()
 }
 
-// Groq first (free), then the user's own service (may cost a little).
+// Groq first (free), then all configured custom services in preference order.
 function targets(): ChatTarget[] {
   const out: ChatTarget[] = []
   const key = getApiKey()
   if (key) out.push({ endpoint: groqEndpoint(key), model: GROQ_TIDY_MODEL })
-  const ep = customEndpoint()
-  const model = getCustomModel()
-  if (ep && model) out.push({ endpoint: ep, model })
+  for (const t of refineTargets(0)) {
+    if (t.endpoint.name !== 'Groq') out.push(t)
+  }
   return out
 }
 

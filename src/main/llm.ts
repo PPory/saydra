@@ -98,11 +98,14 @@ export async function apiRequest(ep: Endpoint, path: string, init: RequestInit, 
 const QWEN_MAX_OUTPUT = 1000
 
 // maxTokens: a fixed output budget (answers), instead of one sized to the input (cleanup).
-function modelParams(model: string, chars: number, maxTokens?: number): Record<string, unknown> {
+function modelParams(ep: Endpoint, model: string, chars: number, maxTokens?: number): Record<string, unknown> {
   if (model.startsWith('qwen/'))
     return { reasoning_effort: 'none', max_tokens: Math.min(QWEN_MAX_OUTPUT - 10, maxTokens ?? Math.ceil(chars * 0.8) + 200) }
   const max_tokens = maxTokens ?? Math.ceil(chars * 1.5) + 600
   if (model.startsWith('openai/gpt-oss')) return { reasoning_effort: 'low', max_tokens }
+  // DashScope Qwen models (qwen-flash / qwen3.8-flash / qwen-plus) disable CoT via enable_thinking.
+  if (/dashscope\.aliyuncs\.com/i.test(ep.baseUrl) && /^qwen/i.test(model))
+    return { enable_thinking: false, max_tokens }
   return { max_tokens }
 }
 
@@ -122,7 +125,7 @@ export async function chat(ep: Endpoint, model: string, system: string, text: st
   const body = {
     model,
     temperature: opts.temperature ?? 0.2,
-    ...modelParams(model, text.length, opts.maxTokens),
+    ...modelParams(ep, model, text.length, opts.maxTokens),
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: tag ? `<${tag}>\n${text}\n</${tag}>` : text }

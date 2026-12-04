@@ -346,15 +346,19 @@ function App() {
   )
 
   useEffect(() => {
+    recorder.prewarm()
     window.rea.onStartRecording((req) => {
       soundsOn.current = req.sounds
       setLiveText(null)
       if (req.sounds) playStart()
       void recorder.start(req)
     })
-    window.rea.onStopRecording(() => {
-      if (soundsOn.current) playStop()
+    window.rea.onStopRecording((playCue) => {
+      if (playCue && soundsOn.current) playStop()
       recorder.stop()
+    })
+    window.rea.onPlayStopCue(() => {
+      if (soundsOn.current) playStop()
     })
     window.rea.onCancelRecording(() => recorder.cancel())
     window.rea.onDecodeAudio(async (reqId, audio) => window.rea.sendDecoded(reqId, await decodePcm(new Blob([audio]))))

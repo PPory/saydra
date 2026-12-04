@@ -15,11 +15,13 @@ import type {
 } from '../shared/hub'
 import type {
   AnswerPayload,
+  BailianAsrModel,
   BarActionName,
   RefineProvider,
   TryRefineResult,
   BarAlert,
   BarView,
+  PcmSource,
   PublicSettings,
   RecordingRequest,
   SettingsInput,
@@ -36,16 +38,17 @@ declare global {
     rea: {
       // floating bar
       onStartRecording(cb: (req: RecordingRequest) => void): void
-      onStopRecording(cb: () => void): void
+      onStopRecording(cb: (playCue: boolean) => void): void
+      onPlayStopCue(cb: () => void): void
       onCancelRecording(cb: () => void): void
       onResendCancelled(cb: () => void): void
       onView(cb: (view: BarView) => void): void
       onAlert(cb: (alert: BarAlert) => void): void
       onClearAlert(cb: (id: string | null) => void): void
       onShowIdleBar(cb: (show: boolean) => void): void
-      sendLivePcm(pcm: Float32Array): void
+      sendLivePcm(seq: number, pcm: Float32Array): void
       onLiveText(cb: (text: LiveText) => void): void
-      sendRecording(audio: ArrayBuffer, mimeType: string, voice: VoiceStats, pcm: Float32Array | null): void
+      sendRecording(audio: ArrayBuffer, mimeType: string, voice: VoiceStats, pcm: Float32Array | null, pcmSource?: PcmSource): void
       sendRecordingFailed(message: string): void
       sendAction(action: BarActionName): void
       setInteractive(interactive: boolean): void
@@ -63,9 +66,10 @@ declare global {
       getSettings(): Promise<PublicSettings>
       saveSettings(input: SettingsInput): Promise<void>
       testConnection(apiKey?: string): Promise<TestResult>
-      testCustom(baseUrl: string, apiKey?: string): Promise<TestResult>
+      testCustom(baseUrl: string, apiKey?: string, serviceId?: string): Promise<TestResult>
+      testBailian(apiKey?: string, model?: BailianAsrModel): Promise<TestResult>
       testSiliconflow(apiKey?: string): Promise<TestResult>
-      tryRefine(provider: RefineProvider): Promise<TryRefineResult>
+      tryRefine(provider: RefineProvider, serviceId?: string): Promise<TryRefineResult>
       openExternal(url: string): Promise<void>
       // hub
       onHubChanged(cb: (change: HubChange) => void): void

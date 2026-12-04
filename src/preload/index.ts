@@ -5,7 +5,9 @@ import {
   type BarActionName,
   type BarAlert,
   type AnswerPayload,
+  type BailianAsrModel,
   type BarView,
+  type PcmSource,
   type PublicSettings,
   type RecordingRequest,
   type SettingsInput,
@@ -40,14 +42,15 @@ const on = (channel: string, cb: (...args: any[]) => void) => {
 const api = {
   // floating bar
   onStartRecording: (cb: (req: RecordingRequest) => void) => on(IPC.startRecording, cb),
-  onStopRecording: (cb: () => void) => on(IPC.stopRecording, cb),
+  onStopRecording: (cb: (playCue: boolean) => void) => on(IPC.stopRecording, cb),
+  onPlayStopCue: (cb: () => void) => on(IPC.playStopCue, cb),
   onCancelRecording: (cb: () => void) => on(IPC.cancelRecording, cb),
   onResendCancelled: (cb: () => void) => on(IPC.resendCancelled, cb),
   onView: (cb: (view: BarView) => void) => on(IPC.setView, cb),
   onAlert: (cb: (alert: BarAlert) => void) => on(IPC.showAlert, cb),
   onClearAlert: (cb: (id: string | null) => void) => on(IPC.clearAlert, cb),
-  sendRecording: (audio: ArrayBuffer, mimeType: string, voice: VoiceStats, pcm: Float32Array | null) =>
-    ipcRenderer.send(IPC.recordingDone, audio, mimeType, voice, pcm),
+  sendRecording: (audio: ArrayBuffer, mimeType: string, voice: VoiceStats, pcm: Float32Array | null, pcmSource?: PcmSource) =>
+    ipcRenderer.send(IPC.recordingDone, audio, mimeType, voice, pcm, pcmSource),
   sendRecordingFailed: (message: string) => ipcRenderer.send(IPC.recordingFailed, message),
   sendAction: (action: BarActionName) => ipcRenderer.send(IPC.barAction, action),
   setInteractive: (interactive: boolean) => ipcRenderer.send(IPC.barInteractive, interactive),
@@ -56,7 +59,7 @@ const api = {
   sendDecoded: (reqId: string, pcm: Float32Array | null) => ipcRenderer.send(IPC.decodedAudio, reqId, pcm),
   translateTo: (code: string) => ipcRenderer.send(IPC.translateTo, code),
   onShowIdleBar: (cb: (show: boolean) => void) => on(IPC.showIdleBar, cb),
-  sendLivePcm: (pcm: Float32Array) => ipcRenderer.send(IPC.livePcm, pcm),
+  sendLivePcm: (seq: number, pcm: Float32Array) => ipcRenderer.send(IPC.livePcm, seq, pcm),
   onLiveText: (cb: (text: LiveText) => void) => on(IPC.liveText, cb),
   // answer card
   onCardShow: (cb: (payload: AnswerPayload) => void) => on(IPC.cardShow, cb),
@@ -68,10 +71,13 @@ const api = {
   getSettings: (): Promise<PublicSettings> => ipcRenderer.invoke(IPC.getSettings),
   saveSettings: (input: SettingsInput): Promise<void> => ipcRenderer.invoke(IPC.saveSettings, input),
   testConnection: (apiKey?: string): Promise<TestResult> => ipcRenderer.invoke(IPC.testConnection, apiKey),
-  testCustom: (baseUrl: string, apiKey?: string): Promise<TestResult> =>
-    ipcRenderer.invoke(IPC.testCustom, baseUrl, apiKey),
+  testCustom: (baseUrl: string, apiKey?: string, serviceId?: string): Promise<TestResult> =>
+    ipcRenderer.invoke(IPC.testCustom, baseUrl, apiKey, serviceId),
+  testBailian: (apiKey?: string, model?: BailianAsrModel): Promise<TestResult> =>
+    ipcRenderer.invoke(IPC.testBailian, apiKey, model),
   testSiliconflow: (apiKey?: string): Promise<TestResult> => ipcRenderer.invoke(IPC.testSiliconflow, apiKey),
-  tryRefine: (provider: RefineProvider): Promise<TryRefineResult> => ipcRenderer.invoke(IPC.tryRefine, provider),
+  tryRefine: (provider: RefineProvider, serviceId?: string): Promise<TryRefineResult> =>
+    ipcRenderer.invoke(IPC.tryRefine, provider, serviceId),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IPC.openExternal, url),
   // hub
   onHubChanged: (cb: (change: HubChange) => void) => on(HUB.changed, cb),

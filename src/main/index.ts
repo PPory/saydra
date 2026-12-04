@@ -27,17 +27,30 @@ import {
   IPC,
   TRY_REFINE_SAMPLE,
   type AsrEngine,
+  type BailianAsrModel,
   type BarActionName,
   type BarAlert,
   type BarView,
   type AnswerPayload,
   type FocusContext,
+  type PcmSource,
   type RefineProvider,
   type Scene,
   type TryRefineResult,
   type VoiceStats
 } from '../shared/types'
 import { localAsrFailed, preloadLocalAsr, transcribeLocal } from './asr'
+import {
+  bailianCompatEndpoint,
+  checkBailianKey,
+  createBailianStream,
+  getCachedBailianVocabularyId,
+  hydrateBailianVocabularyCache,
+  syncBailianVocabulary,
+  transcribeBailianPcm,
+  type BailianStream
+} from './asr/bailian'
+import { joinPieces } from './asr/chunk'
 import { createLivePreview, type LivePreview } from './asr/live'
 import { displayText } from '../shared/live-text'
 import { createLiveTidy, resetLiveTidyCooldown, type LiveTidy } from './live-tidy'
@@ -50,8 +63,8 @@ import { checkForUpdates, getUpdateState, installUpdate, startUpdater } from './
 import { bundledNotes } from './bundled-notes'
 import { perfLine, type PerfValue } from './diagnostics'
 import { runHubShots } from './hub-shots'
-import { ApiError, chatWithFallback, listModels, setFetch } from './llm'
-import { copySelection, isClipboardBusy, pasteText, waitForClipboard } from './paste'
+import { ApiError, apiRequest, chatWithFallback, listModels, setFetch } from './llm'
+import { copySelection, isClipboardBusy, pasteText, preparePaste, waitForClipboard } from './paste'
 import { pasteLanded, PASTE_CHECK_CHARS } from './paste-check'
 import { fixEnglishCase } from './english-case'
 import { isStockPhrase } from './hallucination'
@@ -69,6 +82,9 @@ import {
   getApiKey,
   getAppearance,
   getAsrEngine,
+  getBailianKey,
+  getBailianModel,
+  getBailianVocab,
   getHistoryRetention,
   getInteractionSounds,
   getMicrophoneId,
@@ -84,6 +100,7 @@ import {
   getSiliconflowKey,
   getAutoUpdate,
   getLastRunVersion,
+  setBailianVocab,
   setLastRunVersion,
   getRefineNotes,
   getTranslateTarget,
@@ -200,6 +217,7 @@ let live: LivePreview | null = null
 let liveTidy: LiveTidy | null = null // 流式输出: punctuation and fillers for settled sentences
 let lastLive: LiveStats | null = null // for the job's perf.log line
 let liveStopped: Promise<void> = Promise.resolve()
+let bailianStream: BailianStream | null = null // real-time DashScope WebSocket while talking
 let mutedByUs = false
 let lastLearned: Learned = { words: [], heard: [] }
 
@@ -214,6 +232,7 @@ interface Job {
   audio: ArrayBuffer // webm/opus, for Whisper, retries and saved recordings
   mimeType: string
   pcm: Float32Array | null // 16 kHz mono, for the local engine
+  pcmSource?: PcmSource // 'tap' = directly from Worklet (offset-aligned with live stream)
   ctx: FocusContext | null
   mode: DictationMode
   recordMs: number
@@ -225,6 +244,7 @@ interface Job {
   stoppedAt?: number // when the user stopped talking; only the first run of a job has it (perf.log)
   stopMs?: number // stopping until the audio reached us
   live?: LiveStats | null // reads and tidied sentences go to perf.log
+  bailian?: BailianStream | null // live DashScope WS session to finish on stop
 }
 
 // What a mode produced from the transcript, and how to deliver it.
@@ -303,23 +323,81 @@ interface Recognized {
 // 词典 「常被识别成」: the user's fixed replacements.
 const applyHeardAs = (text: string): string => applyReplacements(text, getDb().replacements())
 
+// Minimum remaining audio worth feeding to SenseVoice (~25 ms, one fbank frame).
+const MIN_TAIL_SAMPLES = 400
+
 // The local model, loaded on demand when it is the fallback for 硅基流动.
+// Reuses sentences already settled while talking when the PCM came from the same
+// 16 kHz Worklet stream, so post-stop work only covers the remaining tail.
 async function transcribeOnDevice(job: Job): Promise<string> {
   const pcm = job.pcm ?? (await decodeInBar(job.audio))
   if (!pcm) throw new Error('录音解码失败')
   await preloadLocalAsr(modelsRoot())
   await liveStopped
+  const prev = job.live?.reads.settledResult()
+  if (prev?.valid && prev.settledSamples > 0 && job.pcmSource === 'tap' && prev.settledSamples <= pcm.length) {
+    const remaining = pcm.subarray(prev.settledSamples)
+    const tail = remaining.length >= MIN_TAIL_SAMPLES ? await transcribeLocal(remaining) : ''
+    return joinPieces([...prev.settled, tail])
+  }
   return transcribeLocal(pcm)
 }
 
-// SenseVoice, on this machine or in 硅基流动's cloud, with Whisper as reference for
-// English; the local model when the cloud fails; Groq Whisper when neither works.
+// Bailian real-time streaming ASR, or SenseVoice (local / SiliconFlow) with
+// Whisper reference for English; falls back to local SenseVoice, then Groq Whisper.
 let sfKeyWarned = false
+let bailianKeyWarned = false
 
 async function recognize(job: Job): Promise<Recognized> {
   const engine = getAsrEngine()
+  if (engine === 'bailian' && Boolean(getBailianKey())) {
+    const key = getBailianKey()
+    const model = getBailianModel()
+    try {
+      let said: string
+      if (job.bailian) {
+        const stream = job.bailian
+        job.bailian = null
+        said = await stream.finish()
+      } else {
+        const pcm = job.pcm ?? (await decodeInBar(job.audio))
+        if (!pcm) throw new Error('录音解码失败')
+        said = await transcribeBailianPcm(key, pcm, {
+          model,
+          vocabularyId: getCachedBailianVocabularyId(key, model)
+        })
+      }
+      return { raw: applyHeardAs(said), engine: 'bailian' }
+    } catch (err) {
+      console.warn('bailian recognition failed, falling back to local model', err)
+      if (err instanceof ApiError && (err.kind === 'auth' || err.kind === 'rate_limit') && !bailianKeyWarned) {
+        bailianKeyWarned = true
+        showAlert({
+          id: 'bailian-key',
+          title: err.kind === 'auth' ? '阿里云百炼的 key 用不了' : '阿里云百炼额度或余额不足',
+          description: '这次先用本机识别了。请在设置里检查阿里云百炼配置。',
+          actions: [{ label: '打开设置', action: 'open-settings', primary: true }]
+        })
+      } else if (err instanceof ApiError && err.kind === 'network' && !bailianKeyWarned && !SELFTEST_WAV) {
+        // Non-101 WS handshakes mask 401 as a generic network error: verify the key asynchronously
+        // without delaying local fallback so an expired key still notifies the user once.
+        void apiRequest(bailianCompatEndpoint(key), '/models', { method: 'GET' }, { timeoutMs: 5000, attempts: 1 }).catch((e) => {
+          if (e instanceof ApiError && e.kind === 'auth' && !bailianKeyWarned) {
+            bailianKeyWarned = true
+            showAlert({
+              id: 'bailian-key',
+              title: '阿里云百炼的 key 用不了',
+              description: '这次先用本机识别了。请在设置里检查阿里云百炼配置。',
+              actions: [{ label: '打开设置', action: 'open-settings', primary: true }]
+            })
+          }
+        })
+      }
+      // Fall through to local SenseVoice (or Groq Whisper if local is unavailable).
+    }
+  }
   const cloud = engine === 'siliconflow' && Boolean(getSiliconflowKey())
-  if (cloud || (engine === 'local' && !localAsrFailed())) {
+  if (cloud || ((engine === 'local' || engine === 'bailian') && !localAsrFailed())) {
     const reference = whisperReference(job)
     const finish = async (said: string, from: AsrEngine): Promise<Recognized> => {
       const t = performance.now()
@@ -452,7 +530,7 @@ async function translate(job: Job, { raw, heard }: Recognized): Promise<Output> 
 async function askAnything(job: Job, { raw, engine, heard }: Recognized): Promise<Output> {
   const selectedText = (await job.selection) ?? ''
   const tidy =
-    engine !== 'groq' && needsRefine(raw, engine === 'siliconflow')
+    engine !== 'groq' && needsRefine(raw, engine === 'siliconflow' || engine === 'bailian')
       ? chatWithFallback(refineTargets(raw.length), buildRefineSystemPrompt(null, dictionaryText(), null, heard), raw)
           .then((r) => r.text || raw)
           .catch(() => raw)
@@ -552,6 +630,9 @@ async function processRecording(job: Job): Promise<string | null> {
       showAlert({ title: '只听到了语气词', description: '这次没有输入任何内容。', autoHideMs: 3000 })
       return null
     }
+    // Pre-snapshot the clipboard in parallel with refine so heavy payloads (4K images,
+    // Office ranges) don't stall Ctrl+V; reused only if the clipboard sequence is unchanged.
+    const preparedPaste = !job.fromHub && !SELFTEST_WAV ? preparePaste() : null
     t = performance.now()
     const out =
       job.mode === 'translate'
@@ -574,6 +655,7 @@ async function processRecording(job: Job): Promise<string | null> {
         const checkMissed = getPasteMissedAlert()
         let keySeqAtPaste = userKeySeq
         await pasteText(out.text, {
+          prepared: preparedPaste,
           before: checkMissed
             ? () => {
                 keySeqAtPaste = userKeySeq
@@ -764,6 +846,8 @@ function cancelProcessing(): boolean {
   if (currentJob?.fromHub) return false // a retry from 历史记录 isn't on the bar
   if (currentJob) {
     currentJob.cancelled = true
+    currentJob.bailian?.abort()
+    currentJob.bailian = null
     cancelledJob = currentJob
     currentJob = null
   } else {
@@ -795,13 +879,15 @@ async function retryFromHistory(id: string): Promise<string | null> {
   const buf = await readFile(row.audioPath).catch(() => null)
   if (!buf) return '找不到这条记录的音频文件'
   const audio = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer
-  const pcm = getAsrEngine() === 'local' ? await decodeInBar(audio) : null
+  const engine = getAsrEngine()
+  const pcm = engine === 'local' || engine === 'bailian' ? await decodeInBar(audio) : null
   return processRecording({
     id,
     createdAt: row.createdAt,
     audio,
     mimeType: 'audio/webm;codecs=opus',
     pcm,
+    pcmSource: pcm ? 'decoded' : undefined,
     ctx: row.appName ? { appName: row.appName, title: row.title ?? '', scene: (row.scene as Scene) ?? 'other' } : null,
     mode: row.mode,
     recordMs: row.durationMs,
@@ -813,11 +899,56 @@ async function retryFromHistory(id: string): Promise<string | null> {
 
 const translateChip = (m: DictationMode) => (m === 'translate' ? (getTranslateTarget() ?? undefined) : undefined)
 
-// Only with the local model: it is already in memory, and a cloud engine would be
-// asked again every TICK_MS. Returns whether the bar should stream the mic to us.
-function startLivePreview(): boolean {
-  stopLivePreview()
-  if (!getLivePreview() || getAsrEngine() !== 'local' || localAsrFailed()) return false
+// Best-effort background sync of the user's dictionary to DashScope hotwords.
+function triggerBailianVocabSync(): void {
+  if (SELFTEST_WAV || getAsrEngine() !== 'bailian') return
+  const key = getBailianKey()
+  if (!key) return
+  void syncBailianVocabulary(key, getBailianModel(), getDb().terms(), setBailianVocab)
+}
+
+function abortBailianStream(): void {
+  if (!bailianStream) return
+  bailianStream.abort()
+  bailianStream = null
+}
+
+// Stream 16 kHz PCM while the user talks:
+// - bailian: real-time DashScope WebSocket with native punctuated live captions.
+// - local + 流式输出 on: live captions + light tidy, settled chunks reused on stop.
+// - local + 流式输出 off: quiet background chunking every 12–25 s, reused on stop.
+// Returns whether the bar should stream the mic to us.
+function startAudioStream(): boolean {
+  stopLivePreview(false)
+  abortBailianStream()
+  const engine = getAsrEngine()
+  if (engine === 'bailian' && getBailianKey()) {
+    const key = getBailianKey()
+    const model = getBailianModel()
+    const showPreview = getLivePreview()
+    const rules = getDb().replacements()
+    const clean = (text: string) => applyReplacements(text, rules)
+    const t0 = Date.now()
+    bailianStream = createBailianStream({
+      apiKey: key,
+      model,
+      vocabularyId: getCachedBailianVocabularyId(key, model),
+      onText: showPreview
+        ? (settled, tail) => {
+            if (view.kind !== 'recording' && view.kind !== 'processing') return
+            const text = displayText(settled.map(clean), [], clean(tail))
+            if (SELFTEST_WAV) console.log(`  live ${((Date.now() - t0) / 1000).toFixed(1)}s: ${text.settled}｜${text.tail}`)
+            bar.webContents.send(IPC.liveText, text)
+          }
+        : undefined
+    })
+    return true
+  }
+  if (engine !== 'local' || localAsrFailed()) return false
+  if (!getLivePreview()) {
+    live = createLivePreview(transcribeLocal, () => {}, { preview: false })
+    return true
+  }
   const terms = getDb().terms()
   const rules = getDb().replacements()
   const clean = (text: string) => applyReplacements(fixEnglishCase(text, terms), rules)
@@ -841,9 +972,12 @@ function startLivePreview(): boolean {
   return true
 }
 
-function stopLivePreview(): void {
-  if (!live) return
-  lastLive = { reads: live, tidy: liveTidy }
+function stopLivePreview(keepForJob = true): void {
+  if (!live) {
+    if (!keepForJob) lastLive = null
+    return
+  }
+  lastLive = keepForJob ? { reads: live, tidy: liveTidy } : null
   liveStopped = live.stop()
   liveTidy?.stop()
   live = liveTidy = null
@@ -878,6 +1012,7 @@ function noLanguageAlert(): void {
 function onLearned(r: Learned): void {
   lastLearned = r
   notifyHub('dictionary')
+  triggerBailianVocabSync()
   const forms = r.heard.filter((h) => !r.words.includes(h.term))
   showAlert({
     id: 'learned',
@@ -896,6 +1031,7 @@ function undoLearn(): void {
   for (const h of heard) if (!words.includes(h.term)) db.removeHeardAs(h.term, h.form)
   lastLearned = { words: [], heard: [] }
   notifyHub('dictionary')
+  triggerBailianVocabSync()
 }
 
 // 语音输入时静音: mute the speakers once the start cue has played, unless
@@ -985,7 +1121,8 @@ const keyHandlers: DictationKeyHandlers = {
     inputBefore = SELFTEST_WAV
       ? Promise.resolve(process.env.REA_SELFTEST_INPUT || null)
       : focusInfo(INPUT_CONTEXT_CHARS).then((info) => info?.before ?? null)
-    scheduleMute(++recordingSeq)
+    const seq = ++recordingSeq
+    scheduleMute(seq)
     if (m === 'ask') beginAsk(true)
     recordStartedAt = Date.now()
     loopDelay.reset()
@@ -998,8 +1135,9 @@ const keyHandlers: DictationKeyHandlers = {
     if (wrong.length) logBar(`raised: ${wrong.join(',')}`)
     setView(recordingView())
     bar.webContents.send(IPC.startRecording, {
+      seq,
       wantPcm: getAsrEngine() === 'local',
-      livePreview: startLivePreview(),
+      streamPcm: startAudioStream(),
       sounds: getInteractionSounds(),
       deviceId: getMicrophoneId()
     })
@@ -1020,16 +1158,23 @@ const keyHandlers: DictationKeyHandlers = {
   onStop: () => {
     busy = true // until the audio arrives and is processed
     stoppedAt = Date.now()
-    stopLivePreview()
+    stopLivePreview(true)
     setView(processingView(mode))
-    // Sound back on first, so the stop cue is heard.
-    const unmuted = Promise.race([restoreAudio(), new Promise((r) => setTimeout(r, STOP_CUE_WAIT_MS))])
-    void unmuted.then(() => bar.webContents.send(IPC.stopRecording))
+    if (mutedByUs && getInteractionSounds()) {
+      // Stop capture immediately; play the stop cue once speakers are unmuted.
+      bar.webContents.send(IPC.stopRecording, false)
+      const unmuted = Promise.race([restoreAudio(), new Promise((r) => setTimeout(r, STOP_CUE_WAIT_MS))])
+      void unmuted.then(() => bar.webContents.send(IPC.playStopCue))
+    } else {
+      bar.webContents.send(IPC.stopRecording, true)
+      void restoreAudio()
+    }
   },
   onCancelProcessing: cancelProcessing,
   onCancel: () => {
     cancelledJob = null
-    stopLivePreview()
+    stopLivePreview(false)
+    abortBailianStream()
     void restoreAudio()
     bar.webContents.send(IPC.cancelRecording)
     setView({ kind: 'idle' })
@@ -1092,20 +1237,27 @@ function onBarAction(action: BarActionName): void {
 function wireIpc(): void {
   ipcMain.on(
     IPC.recordingDone,
-    (_e, audio: ArrayBuffer, mimeType: string, voice: VoiceStats, pcm: Float32Array | null) => {
+    (_e, audio: ArrayBuffer, mimeType: string, voice: VoiceStats, pcm: Float32Array | null, pcmSource?: PcmSource) => {
       // Esc came between stopping and the audio arriving: keep it for 撤销, don't process.
       const cancelled = cancelBeforeJob
       cancelBeforeJob = false
       // 撤销 of a cancelled recording resends it later: no stop timings for that one.
       const stopped = stoppedAt && !cancelled ? stoppedAt : undefined
       stoppedAt = 0
+      const jobLive = stopped ? lastLive : null
+      lastLive = null
+      const jobBailian = stopped ? bailianStream : null
+      bailianStream = null
+      if (cancelled) jobBailian?.abort()
       if (cancelled && (!audio.byteLength || voice.voicedMs < MIN_VOICED_MS)) return
       // Empty means the mic never started; its error is already on the bar.
       if (!audio.byteLength) {
+        jobBailian?.abort()
         busy = false
         return setView({ kind: 'idle' })
       }
       if (voice.voicedMs < MIN_VOICED_MS) {
+        jobBailian?.abort()
         busy = false
         console.info('skipped silent recording', voice)
         setView({ kind: 'idle' })
@@ -1118,6 +1270,7 @@ function wireIpc(): void {
         audio,
         mimeType,
         pcm,
+        pcmSource,
         ctx,
         mode,
         recordMs: Date.now() - recordStartedAt,
@@ -1126,15 +1279,21 @@ function wireIpc(): void {
         inputBefore,
         stoppedAt: stopped,
         stopMs: stopped && Date.now() - stopped,
-        live: lastLive
+        live: jobLive,
+        bailian: cancelled ? null : jobBailian
       }
       if (cancelled) cancelledJob = job
       else void processRecording(job)
     }
   )
-  ipcMain.on(IPC.livePcm, (_e, pcm: Float32Array) => live?.push(pcm))
+  ipcMain.on(IPC.livePcm, (_e, seq: number, pcm: Float32Array) => {
+    if (seq !== recordingSeq) return
+    live?.push(pcm)
+    bailianStream?.push(pcm)
+  })
   ipcMain.on(IPC.recordingFailed, (_e, message: string) => {
-    stopLivePreview()
+    stopLivePreview(false)
+    abortBailianStream()
     void restoreAudio()
     busy = false
     keys.click('cancel')
@@ -1168,13 +1327,31 @@ function wireIpc(): void {
   ipcMain.handle(IPC.saveSettings, async (_e, input) => {
     const retention = getHistoryRetention()
     saveSettings(input)
-    if (input.apiKey !== undefined || input.customApiKey !== undefined || input.customBaseUrl !== undefined || input.customModel !== undefined)
+    if (
+      input.apiKey !== undefined ||
+      input.customApiKey !== undefined ||
+      input.customBaseUrl !== undefined ||
+      input.customModel !== undefined ||
+      input.upsertCustomService !== undefined ||
+      input.removeCustomServiceId !== undefined ||
+      input.activeRefineId !== undefined
+    )
       resetLiveTidyCooldown()
     if (input.siliconflowKey !== undefined) sfKeyWarned = false
+    if (
+      input.bailianKey !== undefined ||
+      input.bailianModel !== undefined ||
+      input.customApiKey !== undefined ||
+      input.customBaseUrl !== undefined ||
+      input.upsertCustomService !== undefined ||
+      input.removeCustomServiceId !== undefined
+    )
+      bailianKeyWarned = false
     nativeTheme.themeSource = getAppearance()
     bar.webContents.send(IPC.showIdleBar, getShowIdleBar())
     if (input.pasteMissedAlert === false) bar.webContents.send(IPC.clearAlert, 'paste-missed')
     if (getAsrEngine() === 'local') void preloadLocalAsr(modelsRoot()).catch(() => {})
+    if (getAsrEngine() === 'bailian') triggerBailianVocabSync()
     if (getHistoryRetention() !== retention) {
       await pruneHistory()
       notifyHub('history')
@@ -1190,6 +1367,16 @@ function wireIpc(): void {
       return { ok: false, message: err instanceof ApiError ? err.message : String(err) }
     }
   })
+  ipcMain.handle(IPC.testBailian, async (_e, apiKey?: string, model?: BailianAsrModel) => {
+    const key = apiKey?.trim() || getBailianKey()
+    if (!key) return { ok: false, message: '请填写阿里云百炼 API key' }
+    try {
+      await checkBailianKey(key, model ?? getBailianModel())
+      return { ok: true, message: '连接成功，实时语音识别可用' }
+    } catch (err) {
+      return { ok: false, message: err instanceof ApiError ? err.message : String(err) }
+    }
+  })
   ipcMain.handle(IPC.testSiliconflow, async (_e, apiKey?: string) => {
     try {
       await checkSiliconflowKey(apiKey?.trim() || getSiliconflowKey())
@@ -1198,8 +1385,8 @@ function wireIpc(): void {
       return { ok: false, message: err instanceof ApiError ? err.message : String(err) }
     }
   })
-  ipcMain.handle(IPC.testCustom, async (_e, baseUrl: string, apiKey?: string) => {
-    const ep = customEndpoint(baseUrl.trim() || undefined, apiKey?.trim() || undefined)
+  ipcMain.handle(IPC.testCustom, async (_e, baseUrl: string, apiKey?: string, serviceId?: string) => {
+    const ep = customEndpoint(baseUrl.trim() || undefined, apiKey?.trim() || undefined, serviceId)
     if (!ep) return { ok: false, message: '请填写服务地址和 API key' }
     try {
       const models = await listModels(ep)
@@ -1209,8 +1396,8 @@ function wireIpc(): void {
       return { ok: false, message: err instanceof ApiError ? err.message : String(err) }
     }
   })
-  ipcMain.handle(IPC.tryRefine, async (_e, provider: RefineProvider): Promise<TryRefineResult> => {
-    const target = refineTarget(provider, TRY_REFINE_SAMPLE.length)
+  ipcMain.handle(IPC.tryRefine, async (_e, provider: RefineProvider, serviceId?: string): Promise<TryRefineResult> => {
+    const target = refineTarget(provider, TRY_REFINE_SAMPLE.length, serviceId)
     if (!target) return { ok: false, message: provider === 'custom' ? '先填好服务地址、API key 和模型' : '先填好 Groq API key' }
     const t0 = performance.now()
     try {
@@ -1228,7 +1415,7 @@ function wireIpc(): void {
   ipcMain.handle(IPC.openExternal, (_e, url: string) => {
     if (/^https:\/\//.test(url)) return shell.openExternal(url)
   })
-  registerHubIpc({ retry: retryFromHistory, capture })
+  registerHubIpc({ retry: retryFromHistory, capture, onDictionaryChanged: triggerBailianVocabSync })
   ipcMain.handle(HUB.updateState, () => getUpdateState())
   ipcMain.handle(HUB.updateCheck, () => checkForUpdates())
   ipcMain.handle(HUB.updateInstall, () => installUpdate())
@@ -1597,6 +1784,8 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'))
   nativeTheme.themeSource = getAppearance()
   openStore()
+  hydrateBailianVocabularyCache(getBailianVocab())
+  triggerBailianVocabSync()
   setInterval(() => void pruneHistory().then(() => notifyHub('history')), PRUNE_EVERY_MS)
   startHelper()
   // A crash mid-dictation may have left the speakers muted by us.

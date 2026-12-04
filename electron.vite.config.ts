@@ -17,6 +17,9 @@ export default defineConfig({
   },
   renderer: {
     root: resolve('src/renderer'),
+    // Bind IPv4 explicitly: on Windows, Vite's default `localhost` listens only on
+    // IPv6 `::1`, while Electron resolves `localhost` to `127.0.0.1` -> ERR_CONNECTION_REFUSED.
+    server: { host: '127.0.0.1' },
     plugins: [preact()],
     build: {
       rollupOptions: {

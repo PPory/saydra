@@ -1,7 +1,7 @@
 // When a paste counts as failed (then the 复制最后的转录 card offers the text),
 // and how clipboard snapshots are restored without accidentally wiping the user's clipboard.
 // Usage: npm run test:paste
-import { pasteLanded, planClipboardRestore } from '../src/main/paste-check'
+import { pasteLanded, planClipboardRestore, shouldSkipClipboardFormat } from '../src/main/paste-check'
 import type { FocusInfo } from '../src/main/platform/helper'
 
 const said = '明天下午四点开会，记得带上周的数据。'
@@ -58,6 +58,35 @@ check(
 )
 const staleOnly = planClipboardRestore([{ 'electron application/osclipboard;format="Ole Private Data"': 'ole' }])
 check('stale-only snapshot skips instead of clearing', staleOnly.kind === 'skip', JSON.stringify(staleOnly))
+
+// Slow/unsafe OLE formats skipped before getType(), user-visible formats preserved
+check(
+  'OLE bookkeeping and heavy COM embedding formats are skipped',
+  [
+    'electron application/osclipboard;format="DataObject"',
+    'electron application/osclipboard;format="Ole Private Data"',
+    'electron application/osclipboard;format="Embed Source"',
+    'electron application/osclipboard;format="Embedded Object"',
+    'electron application/osclipboard;format="Object Descriptor"',
+    'electron application/osclipboard;format="Link Source"',
+    'electron application/osclipboard;format="Link Source Descriptor"',
+    'electron application/osclipboard;format="OwnerLink"',
+    'electron application/osclipboard;format="ObjectLink"'
+  ].every(shouldSkipClipboardFormat)
+)
+check(
+  'text, html, png, rtf and explorer file formats are preserved',
+  [
+    'text/plain',
+    'text/html',
+    'image/png',
+    'electron application/osclipboard;format="Rich Text Format"',
+    'electron application/osclipboard;format="CF_HDROP"',
+    'electron application/osclipboard;format="FileNameW"',
+    'electron application/osclipboard;format="Shell IDList Array"',
+    'electron application/osclipboard;format="Preferred DropEffect"'
+  ].every((t) => !shouldSkipClipboardFormat(t))
+)
 
 console.log(`${total - failed}/${total} passed`)
 process.exit(failed ? 1 : 0)

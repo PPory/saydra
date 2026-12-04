@@ -76,10 +76,31 @@ export interface VoiceStats {
   micOpenMs?: number // asking for the microphone until it was recording (perf.log)
 }
 
+// bailian: Alibaba Cloud Bailian (DashScope) real-time streaming ASR over WebSocket
 // siliconflow: the same SenseVoice in 硅基流动's cloud, so the local model stays unloaded
-export type AsrEngine = 'local' | 'siliconflow' | 'groq'
+export type AsrEngine = 'local' | 'bailian' | 'siliconflow' | 'groq'
+export type BailianAsrModel = 'fun-asr-realtime' | 'paraformer-realtime-v2'
+export type PcmSource = 'tap' | 'decoded'
 export type RefineProvider = 'groq' | 'custom'
 export type KeySource = 'settings' | 'env' | 'none'
+
+// One saved OpenAI-compatible refine service (plaintext key never leaves main).
+export interface CustomServicePublic {
+  id: string
+  baseUrl: string
+  hasKey: boolean
+  keySource: KeySource
+  reusesBailianKey?: boolean // true when 通义千问 reuses the saved Bailian ASR key
+  model: string
+}
+
+export interface CustomServiceUpsert {
+  id?: string // omit to add new (or update matching preset/baseUrl)
+  baseUrl?: string
+  apiKey?: string // '' clears this service's saved key
+  model?: string
+  activate?: boolean // also make this service the primary refine provider
+}
 
 export interface PublicSettings {
   hasApiKey: boolean // Groq
@@ -87,9 +108,15 @@ export interface PublicSettings {
   refineModel: string // Groq refine model
   saveRecordings: boolean
   asrEngine: AsrEngine
+  hasBailianKey: boolean
+  bailianKeySource: KeySource
+  bailianReusesCustomKey: boolean
+  bailianModel: BailianAsrModel
   hasSiliconflowKey: boolean
   siliconflowKeySource: KeySource
   refineProvider: RefineProvider
+  activeRefineId: string // 'groq' or a CustomServicePublic.id
+  customServices: CustomServicePublic[]
   customBaseUrl: string
   hasCustomKey: boolean
   customKeySource: KeySource
@@ -115,8 +142,13 @@ export interface SettingsInput {
   refineModel?: string
   saveRecordings?: boolean
   asrEngine?: AsrEngine
+  bailianKey?: string // '' clears the saved key
+  bailianModel?: BailianAsrModel
   siliconflowKey?: string // '' clears the saved key
   refineProvider?: RefineProvider
+  activeRefineId?: string
+  upsertCustomService?: CustomServiceUpsert
+  removeCustomServiceId?: string
   customBaseUrl?: string
   customApiKey?: string // '' clears the saved key
   customModel?: string
@@ -136,10 +168,12 @@ export interface SettingsInput {
   autoUpdate?: boolean
 }
 
-// What the bar must capture besides the webm: decoded 16 kHz PCM for the local engine.
+// What the bar must capture besides the webm: 16 kHz PCM for the local engine
+// (and optional real-time streaming to main while talking).
 export interface RecordingRequest {
+  seq: number // monotonic dictation id, prevents stale live-pcm chunks crossing sessions
   wantPcm: boolean
-  livePreview: boolean // stream 16 kHz PCM to main while recording (bar:live-pcm)
+  streamPcm: boolean // stream 16 kHz PCM to main while recording (bar:live-pcm)
   sounds: boolean // play the start/stop cues
   deviceId: string // '' = system default microphone
 }
@@ -168,6 +202,7 @@ export const IPC = {
   // main -> floating bar
   startRecording: 'bar:start-recording',
   stopRecording: 'bar:stop-recording',
+  playStopCue: 'bar:play-stop-cue',
   cancelRecording: 'bar:cancel-recording',
   setView: 'bar:set-view',
   showAlert: 'bar:show-alert',
@@ -196,6 +231,7 @@ export const IPC = {
   saveSettings: 'settings:save',
   testConnection: 'settings:test',
   testCustom: 'settings:test-custom',
+  testBailian: 'settings:test-bailian',
   testSiliconflow: 'settings:test-siliconflow',
   tryRefine: 'settings:try-refine',
   openExternal: 'app:open-external'

@@ -36,6 +36,8 @@ export interface Platform {
   // A window that never takes focus still gets the first click on it, instead of
   // the system using that click only to (not) activate it. See win.ts.
   clickWithoutFocus(handle: Buffer): void
+  // Monotonic OS clipboard change counter for safe pre-snapshot reuse; null if unavailable.
+  clipboardSeq(): number | null
 }
 
 export const isMac = process.platform === 'darwin'
